@@ -16,3 +16,6 @@ def verify_password(
         return hasher.verify(password_hash, password)
     except VerifyMismatchError:
         return False
+
+
+DUMMY_PASSWORD_HASH = hash_password("dummypassword")
