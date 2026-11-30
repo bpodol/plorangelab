@@ -14,6 +14,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import Session, SessionManager
 
 PlayerId = Annotated[int, Path(ge=0, le=5)]
@@ -132,3 +133,13 @@ async def get_db_session(
 
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+def get_auth_manager(request: Request) -> AuthSessionManager:
+    return request.app.state.auth_manager
+
+
+AuthManager = Annotated[
+    AuthSessionManager,
+    Depends(get_auth_manager),
+]
