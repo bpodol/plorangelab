@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from plorangelab.bootstrap import load_resources
 from plorangelab.config import Settings
 from plorangelab.db import create_db_engine, create_session_factory
+from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
@@ -22,6 +23,15 @@ from .routers.filters import router as filters_router
 from .routers.players import router as players_router
 from .routers.sessions import router as sessions_router
 from .routers.users import router as users_router
+
+
+async def cancel_task(task: asyncio.Task[None]) -> None:
+    task.cancel()
+
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 @asynccontextmanager
@@ -56,6 +66,10 @@ async def lifespan(app: FastAPI):
 
         db_session_factory = create_session_factory(engine)
 
+        auth_manager = AuthSessionManager()
+        cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
+        stack.push_async_callback(cancel_task, cleanup_task)
+
         executor = ThreadPoolExecutor(max_workers=2)
         stack.push_async_callback(
             asyncio.to_thread,
@@ -70,6 +84,7 @@ async def lifespan(app: FastAPI):
         app.state.db_session_factory = db_session_factory
         app.state.session_manager = session_manager
         app.state.executor = executor
+        app.state.auth_manager = auth_manager
 
         yield
 
