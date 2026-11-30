@@ -18,6 +18,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         "postgresql+psycopg://test_user:test_password@192.0.2.1:1/plorangelab_test?connect_timeout=1",
     )
 
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://testserver")
+
     resources = SimpleNamespace(
         ratings={4: object(), 5: object()},
         rank_lookup=object(),
@@ -29,6 +31,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     with TestClient(
         api_module.app,
         base_url="https://testserver",
+        headers={"Origin": "https://testserver"},
     ) as test_client:
         load_resources.assert_called_once_with()
         yield test_client

@@ -18,6 +18,7 @@ from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
+from .middleware import csrf_protection
 from .routers.equity_sse import router as equity_sse_router
 from .routers.filters import router as filters_router
 from .routers.players import router as players_router
@@ -92,11 +93,14 @@ async def lifespan(app: FastAPI):
         app.state.session_manager = session_manager
         app.state.executor = executor
         app.state.auth_manager = auth_manager
+        app.state.allowed_origins = settings.allowed_origins
 
         yield
 
 
 app = FastAPI(lifespan=lifespan)
+
+app.middleware("http")(csrf_protection)
 
 app.add_exception_handler(
     RequestValidationError,
