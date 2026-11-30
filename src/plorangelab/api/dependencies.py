@@ -10,8 +10,9 @@ equity calculation is pending or running.
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Request
+from fastapi import Cookie, Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plorangelab.services.auth_session_manager import AuthSessionManager
@@ -142,4 +143,33 @@ def get_auth_manager(request: Request) -> AuthSessionManager:
 AuthManager = Annotated[
     AuthSessionManager,
     Depends(get_auth_manager),
+]
+
+
+async def get_authenticated_user_id(
+    auth_manager: AuthManager,
+    session_token: Annotated[str | None, Cookie()] = None,
+) -> UUID:
+    """Resolve the authenticated user's ID or raise HTTP 401."""
+
+    if session_token is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+        )
+
+    user_id = auth_manager.get_user_id(session_token)
+
+    if user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired authentication session",
+        )
+
+    return user_id
+
+
+AuthenticatedUserId = Annotated[
+    UUID,
+    Depends(get_authenticated_user_id),
 ]

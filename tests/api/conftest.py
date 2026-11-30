@@ -26,6 +26,9 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     monkeypatch.setattr(api_module, "load_resources", load_resources)
 
     # Runs the real FastAPI lifespan and its bounded ThreadPoolExecutor.
-    with TestClient(api_module.app) as test_client:
+    with TestClient(
+        api_module.app,
+        base_url="https://testserver",
+    ) as test_client:
         load_resources.assert_called_once_with()
         yield test_client

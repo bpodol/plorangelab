@@ -10,6 +10,7 @@ message construction where applicable.
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -208,3 +209,7 @@ class LoginRequest(BaseModel):
         min_length=1,
         max_length=128,
     )
+
+
+class CurrentUserResponse(BaseModel):
+    user_id: UUID

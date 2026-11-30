@@ -1,12 +1,16 @@
+from datetime import timedelta
 from http.cookies import SimpleCookie
 from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plorangelab.api.routers import users as users_router
 from plorangelab.db import User
+from plorangelab.services import auth_session_manager as auth_session_module
 from plorangelab.services.auth_session_manager import SESSION_TTL, AuthSessionManager
 from plorangelab.services.users import (
     InvalidCredentialsError,
@@ -530,3 +534,188 @@ def test_login_propagates_unexpected_service_error(
 
     assert exc_info.value is error
     login_mock.assert_awaited_once()
+
+
+def _login_as(client: TestClient, login_mock: AsyncMock, user_id: UUID) -> str:
+    """Create a real auth session through the login endpoint without a database."""
+
+    async def create_session(
+        session: AsyncSession,
+        manager: AuthSessionManager,
+        username: str,
+        password: str,
+    ) -> str:
+        return manager.create_session(user_id)
+
+    login_mock.side_effect = create_session
+    response = client.post(
+        "/api/users/login",
+        json={"username": "valid_user", "password": "example_password"},
+    )
+    assert response.status_code == 200
+    return response.cookies["session_token"]
+
+
+def _assert_logout_response(response: Response) -> None:
+    assert response.status_code == 204
+    assert response.content == b""
+
+    headers = response.headers.get_list("set-cookie")
+    assert len(headers) == 1
+    cookies = SimpleCookie()
+    cookies.load(headers[0])
+    assert set(cookies) == {"session_token"}
+    cookie = cookies["session_token"]
+    assert cookie.value == ""
+    assert cookie["max-age"] == "0"
+    assert cookie["path"] == "/"
+    assert cookie["domain"] == ""
+    assert cookie["httponly"] is True
+    assert cookie["secure"] is True
+    assert cookie["samesite"].lower() == "lax"
+
+
+def test_me_returns_authenticated_user_id(
+    client: TestClient,
+    login_mock: AsyncMock,
+) -> None:
+    user_id = uuid4()
+    _login_as(client, login_mock, user_id)
+
+    response = client.get("/api/users/me")
+
+    assert response.status_code == 200
+    assert response.json() == {"user_id": str(user_id)}
+
+
+def test_me_requires_session_cookie(client: TestClient) -> None:
+    response = client.get("/api/users/me")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Authentication required"}
+
+
+@pytest.mark.parametrize("token", ["unknown_session_token", ""])
+def test_me_rejects_invalid_session_cookie(client: TestClient, token: str) -> None:
+    response = client.get(
+        "/api/users/me",
+        headers={"Cookie": f"session_token={token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid or expired authentication session"}
+
+
+def test_me_rejects_expired_session(
+    client: TestClient,
+    login_mock: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth_session_module, "SESSION_TTL", timedelta(seconds=-1))
+    token = _login_as(client, login_mock, uuid4())
+
+    response = client.get(
+        "/api/users/me",
+        headers={"Cookie": f"session_token={token}"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid or expired authentication session"}
+
+
+def test_logout_revokes_session_and_deletes_cookie(
+    client: TestClient,
+    login_mock: AsyncMock,
+) -> None:
+    user_id = uuid4()
+    token = _login_as(client, login_mock, user_id)
+    assert client.get("/api/users/me").json() == {
+        "user_id": str(user_id),
+    }
+
+    response = client.post("/api/users/logout")
+
+    _assert_logout_response(response)
+    assert "session_token" not in client.cookies
+
+    # A copied token must also stop working, not just disappear from the browser.
+    replay = client.get(
+        "/api/users/me",
+        headers={"Cookie": f"session_token={token}"},
+    )
+    assert replay.status_code == 401
+    assert replay.json() == {"detail": "Invalid or expired authentication session"}
+
+    unauthenticated = client.get("/api/users/me")
+    assert unauthenticated.status_code == 401
+    assert unauthenticated.json() == {"detail": "Authentication required"}
+
+
+def test_logout_only_revokes_current_session(
+    client: TestClient,
+    login_mock: AsyncMock,
+) -> None:
+    user_id = uuid4()
+    first_token = _login_as(client, login_mock, user_id)
+    second_token = _login_as(client, login_mock, user_id)
+    assert first_token != second_token
+
+    response = client.post(
+        "/api/users/logout",
+        headers={"Cookie": f"session_token={first_token}"},
+    )
+    _assert_logout_response(response)
+
+    first_session = client.get(
+        "/api/users/me",
+        headers={"Cookie": f"session_token={first_token}"},
+    )
+    second_session = client.get(
+        "/api/users/me",
+        headers={"Cookie": f"session_token={second_token}"},
+    )
+
+    assert first_session.status_code == 401
+    assert second_session.status_code == 200
+    assert second_session.json() == {"user_id": str(user_id)}
+
+
+@pytest.mark.parametrize("token", [None, "unknown_session_token", ""])
+def test_logout_succeeds_without_valid_session(
+    client: TestClient,
+    token: str | None,
+) -> None:
+    headers = {} if token is None else {"Cookie": f"session_token={token}"}
+
+    response = client.post("/api/users/logout", headers=headers)
+
+    _assert_logout_response(response)
+
+
+def test_logout_succeeds_for_expired_session(
+    client: TestClient,
+    login_mock: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(auth_session_module, "SESSION_TTL", timedelta(seconds=-1))
+    token = _login_as(client, login_mock, uuid4())
+
+    response = client.post(
+        "/api/users/logout",
+        headers={"Cookie": f"session_token={token}"},
+    )
+
+    _assert_logout_response(response)
+    assert "session_token" not in client.cookies
+
+
+def test_logout_is_idempotent(client: TestClient, login_mock: AsyncMock) -> None:
+    token = _login_as(client, login_mock, uuid4())
+    headers = {"Cookie": f"session_token={token}"}
+
+    first = client.post("/api/users/logout", headers=headers)
+    second = client.post("/api/users/logout", headers=headers)
+    third = client.post("/api/users/logout")
+
+    for response in (first, second, third):
+        _assert_logout_response(response)

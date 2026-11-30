@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Cookie, HTTPException, Response, status
 
 from plorangelab.services.auth_session_manager import SESSION_TTL
 from plorangelab.services.users import (
@@ -8,8 +10,8 @@ from plorangelab.services.users import (
     register_user,
 )
 
-from ..dependencies import AuthManager, DbSession
-from ..schemas import LoginRequest, RegisterUserRequest
+from ..dependencies import AuthenticatedUserId, AuthManager, DbSession
+from ..schemas import CurrentUserResponse, LoginRequest, RegisterUserRequest
 
 router = APIRouter(
     prefix="/api/users",
@@ -61,6 +63,34 @@ async def login_user(
         samesite="lax",
         max_age=int(SESSION_TTL.total_seconds()),
         path="/",
+    )
+
+    return response
+
+
+@router.get("/me", response_model=CurrentUserResponse)
+async def get_current_user(
+    user_id: AuthenticatedUserId,
+) -> CurrentUserResponse:
+    return CurrentUserResponse(user_id=user_id)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def logout_user(
+    auth_manager: AuthManager,
+    session_token: Annotated[str | None, Cookie()] = None,
+) -> Response:
+    if session_token is not None:
+        auth_manager.revoke_session(session_token)
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    response.delete_cookie(
+        key="session_token",
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
     )
 
     return response
