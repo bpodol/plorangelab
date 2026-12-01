@@ -1,8 +1,8 @@
 """Initialize the FastAPI application and manage shared resources.
 
-Loads equity engine resources, initializes database and session managers,
-registers API routers and middleware, and coordinates background tasks
-and shutdown.
+Loads equity engine resources, initializes database and session managers
+and rate limiters, registers API routers and middleware, and coordinates
+background tasks and shutdown.
 """
 
 import asyncio
@@ -16,6 +16,7 @@ from plorangelab.bootstrap import load_resources
 from plorangelab.config import Settings
 from plorangelab.db import create_db_engine, create_session_factory
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.rate_limiter import RateLimiter
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
@@ -49,13 +50,14 @@ async def lifespan(app: FastAPI):
         Load configuration and precomputed equity engine resources.
         Create the database engine and session factory.
         Create the authentication session manager and start its cleanup task.
+        Create three authentication rate limiters and start their cleanup tasks.
         Create the two-worker equity executor and analysis session manager.
 
     Shutdown:
         Clear analysis sessions and request cancellation of unfinished jobs.
         Shut down the equity executor, cancelling queued futures and waiting
         for running workers to finish.
-        Cancel and await the authentication cleanup task.
+        Cancel and await the rate limiter and authentication cleanup tasks.
         Dispose of the database engine.
 
     Resources are stored on app.state for use by API handlers. The configured
@@ -64,7 +66,8 @@ async def lifespan(app: FastAPI):
 
     Notes:
         Running equity calculations use cooperative cancellation.
-        Authentication sessions are held in memory for this lifespan.
+        Authentication sessions and rate limiter buckets are process-local
+        and held in memory for this lifespan.
     """
 
     settings = Settings()
@@ -79,6 +82,29 @@ async def lifespan(app: FastAPI):
         auth_manager = AuthSessionManager()
         cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
         stack.push_async_callback(cancel_task, cleanup_task)
+
+        registration_limiter = RateLimiter(
+            capacity=3,
+            refill_rate=1 / 60,
+        )
+
+        login_ip_limiter = RateLimiter(
+            capacity=10,
+            refill_rate=5 / 60,
+        )
+
+        login_username_limiter = RateLimiter(
+            capacity=5,
+            refill_rate=1 / 60,
+        )
+
+        for limiter in (
+            registration_limiter,
+            login_ip_limiter,
+            login_username_limiter,
+        ):
+            cleanup_task = asyncio.create_task(limiter.cleanup_loop())
+            stack.push_async_callback(cancel_task, cleanup_task)
 
         executor = ThreadPoolExecutor(max_workers=2)
         stack.push_async_callback(
@@ -96,6 +122,9 @@ async def lifespan(app: FastAPI):
         app.state.executor = executor
         app.state.auth_manager = auth_manager
         app.state.allowed_origins = settings.allowed_origins
+        app.state.registration_limiter = registration_limiter
+        app.state.login_ip_limiter = login_ip_limiter
+        app.state.login_username_limiter = login_username_limiter
 
         yield
 

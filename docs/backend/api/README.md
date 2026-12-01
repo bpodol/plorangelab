@@ -10,10 +10,10 @@ Start with this document when investigating **how an incoming request reaches ap
 
 | Source | Responsibility |
 | --- | --- |
-| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity executor, authentication manager/cleanup task, database engine/session factory, router, middleware, and exception-handler registration. |
+| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity executor, authentication manager, rate limiters and their cleanup tasks, database engine/session factory, router, middleware, and exception-handler registration. |
 | [`middleware.py`](../../../src/plorangelab/api/middleware.py) | Application-wide origin validation for unsafe HTTP methods. |
 | [`config.py`](../../../src/plorangelab/config.py) | Environment configuration, including the allowed-origin set. |
-| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
+| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, authentication rate-limit enforcement, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
 | [`schemas.py`](../../../src/plorangelab/api/schemas.py) | Pydantic request/response shapes and basic field validation. |
 | [`exception_handlers.py`](../../../src/plorangelab/api/exception_handlers.py) | Application-wide sanitized request-validation errors. |
 | [`routers/users.py`](../../../src/plorangelab/api/routers/users.py) | User registration, login, identity lookup, logout, cookie management, and HTTP error translation. |
@@ -30,12 +30,14 @@ FastAPI app (main.py)
 │   ├── load_resources() → EngineResources
 │   ├── create_db_engine() → create_session_factory() → app.state.db_session_factory
 │   ├── AuthSessionManager → app.state.auth_manager + cleanup task
+│   ├── three RateLimiter instances → app.state.*_limiter + cleanup tasks
 │   ├── ThreadPoolExecutor(max_workers=2) → app.state.executor
 │   ├── SessionManager(resources) → app.state.session_manager
 │   └── settings.allowed_origins → app.state.allowed_origins
 │
 ├── HTTP middleware (csrf_protection) → origin check / HTTP 403
 ├── Users router
+│   ├── registration/login rate-limit dependencies → RateLimiter / HTTP 429
 │   ├── DbSession → register_user()/login() → PostgreSQL
 │   └── AuthManager → login/me/logout → AuthSessionManager
 ├── RequestValidationError handler → sanitized HTTP 422
@@ -51,7 +53,7 @@ FastAPI app (main.py)
         └── worker → RangeManager.calculate_equity() → equity engine
 ```
 
-One database engine and session factory, one `SessionManager`, one `AuthSessionManager`, and one application-owned equity executor are shared within a FastAPI application lifespan. Each analysis session has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
+One database engine and session factory, one `SessionManager`, one `AuthSessionManager`, three independent `RateLimiter` instances, and one application-owned equity executor are shared within a FastAPI application lifespan. Each analysis session has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
 
 ## Application lifetime
 
@@ -60,15 +62,16 @@ One database engine and session factory, one `SessionManager`, one `AuthSessionM
 1. Load `Settings()` (requiring `DATABASE_URL` and `ALLOWED_ORIGINS`) and call `load_resources()` to prepare equity-engine resources.
 2. Create the asynchronous database engine and session factory.
 3. Construct `AuthSessionManager` and start its periodic cleanup loop as an asyncio task.
-4. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
-5. Construct `SessionManager(resources)`.
-6. Publish the session factory, executor, session manager, authentication manager, and immutable allowed-origin set on `app.state`.
+4. Construct the three authentication rate limiters and start a separate cleanup task for each.
+5. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
+6. Construct `SessionManager(resources)`.
+7. Publish the session factory, executor, session manager, authentication manager, rate limiters, and immutable allowed-origin set on `app.state`.
 
-The five routers (sessions, players, filters, equity SSE, users) the CSRF middleware, and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
+The five routers (sessions, players, filters, equity SSE, users), the CSRF middleware, and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
 
-`AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then cancels and awaits the authentication cleanup task using `cancel_task()`, then disposes the database engine. Queued futures can be cancelled; already-running workers must finish cooperatively. Database connections are opened lazily; startup does not probe PostgreSQL.
+`AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then cancels and awaits the three rate-limiter cleanup tasks in reverse registration order, then the authentication cleanup task, using `cancel_task()`, then disposes the database engine. Queued futures can be cancelled; already-running workers must finish cooperatively. Database connections are opened lazily; startup does not probe PostgreSQL.
 
-The authentication and analysis session registries, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
+The authentication and analysis session registries, rate-limit buckets, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
 
 ## CSRF protection
 
@@ -81,6 +84,26 @@ For `GET`, `HEAD`, and `OPTIONS`, the middleware forwards the request without ch
 This check mitigates browser-based cross-site request forgery, including login and logout CSRF. It is not CORS middleware, authentication, or authorization: non-browser callers can supply their own `Origin`. Safe-method handlers must not perform security-sensitive state changes. Analysis-session ownership and additional authentication hardening remain separate concerns.
 
 The client-facing contract is documented in [REST API](../../api/rest.md#request-origin-policy).
+
+## Authentication rate limiting
+
+`routers/users.py` attaches asynchronous rate-limit dependencies to the registration and login endpoints. The API chooses keys, consumes tokens, and translates rejection into HTTP errors; the reusable [`RateLimiter`](../services/README.md#rate-limiting) owns the token bucket algorithm and state.
+
+`main.py` creates three independent instances with the following policies, currently defined in code rather than environment settings:
+
+| `app.state` attribute | Key | Capacity | Refill rate (tokens/second) |
+| --- | --- | ---: | ---: |
+| `registration_limiter` | Client IP | 3 | `1 / 60` |
+| `login_ip_limiter` | Client IP | 10 | `5 / 60` |
+| `login_username_limiter` | Lowercase username | 5 | `1 / 60` |
+
+`get_client_ip()` uses `request.client.host` and raises HTTP 400 if client information is absent. It does not parse forwarding headers itself. Behind a reverse proxy, configure the ASGI server to trust only the intended proxy addresses when interpreting forwarded client information. Incorrect trust settings can make IP-based limits ineffective or cause unrelated clients to share a bucket.
+
+`enforce_registration_rate_limit()` checks the registration IP bucket. `enforce_login_rate_limit()` checks the login IP bucket first, then the normalized username bucket from `LoginRequest`. The IP rejection short-circuits the second check. A username rejection does not refund the IP token. All admitted attempts consume capacity regardless of the subsequent service outcome. The asynchronous dependencies execute the synchronous limiter operations on the application event loop, without suspending between login's two checks.
+
+`enforce_rate_limit()` raises HTTP 429 with `detail="Too many requests"` and `Retry-After` set to `ceil(retry_after)` when acquisition fails. These dependencies prevent endpoint execution and password work on rejection, but do not limit all application requests or the total number of simultaneous password operations. CSRF middleware runs before dependencies; `/me` and `/logout` have no rate-limit dependencies. The registration dependency can consume a token before body-field validation succeeds, whereas login's dependency requires a validated `LoginRequest`.
+
+The limits apply per application process, reset on restart, and do not cap the number of distinct stored keys. The username policy also permits one caller to temporarily exhaust another account's login allowance. These are deployment and abuse-prevention limitations, not a distributed or comprehensive denial-of-service defense. See the [REST rate-limit contract](../../api/rest.md#authentication-rate-limits) for client-visible behavior.
 
 ## REST request path
 
@@ -132,11 +155,11 @@ See [REST API](../../api/rest.md) for the response fields and examples.
 
 ### User registration and authentication request paths
 
-`POST /api/users` validates `RegisterUserRequest` and resolves `DbSession` through `get_db_session()`. The dependency yields and closes a request-scoped `AsyncSession`; it does not commit. The router passes the username and the original password from `SecretStr.get_secret_value()` to `register_user()`. The service normalizes the username, hashes the password, and owns the database transaction. The router translates `UsernameAlreadyExistsError` into HTTP 409 and returns an empty HTTP 201 on success.
+`POST /api/users` applies the registration IP rate limit, validates `RegisterUserRequest` and resolves `DbSession` through `get_db_session()`. The dependency yields and closes a request-scoped `AsyncSession`; it does not commit. The router passes the username and the original password from `SecretStr.get_secret_value()` to `register_user()`. The service normalizes the username, hashes the password, and owns the database transaction. The router translates `UsernameAlreadyExistsError` into HTTP 409 and returns an empty HTTP 201 on success.
 
 The application-wide `RequestValidationError` handler returns HTTP 422 with an allowlist of `type`, `loc`, and `msg` for each validation error. It omits raw `input` and `ctx` fields. Invalid requests do not invoke the endpoint or service, although dependencies may already have been resolved. Custom validators must not include secrets in messages or error locations. `SecretStr` alone does not protect raw invalid input.
 
-`POST /api/users/login` validates `LoginRequest`, resolves `DbSession` and `AuthManager`, and passes the original credentials to `login()`. The service reads the account and verifies the password outside its database transaction. The router maps `InvalidCredentialsError` to HTTP 401; success returns an empty HTTP 200 and an opaque `session_token` cookie with `HttpOnly`, `Secure`, `SameSite=lax`, `Path=/`, and a maximum age matching `SESSION_TTL`.
+`POST /api/users/login` validates `LoginRequest`, applies the IP and username rate limits, resolves `DbSession` and `AuthManager`, and passes the original credentials to `login()`. The service reads the account and verifies the password outside its database transaction. The router maps `InvalidCredentialsError` to HTTP 401; success returns an empty HTTP 200 and an opaque `session_token` cookie with `HttpOnly`, `Secure`, `SameSite=lax`, `Path=/`, and a maximum age matching `SESSION_TTL`.
 
 `get_auth_manager()` retrieves the shared manager from `app.state`. The asynchronous `get_authenticated_user_id()` dependency reads the optional cookie, resolves it through `get_user_id()`, and raises HTTP 401 when missing or invalid. The manager's state operations are invoked from the event loop; the synchronous dependency merely returns its reference. `AuthenticatedUserId` exposes the resolved UUID to `GET /api/users/me`, which returns `CurrentUserResponse` without a database query.
 
@@ -219,6 +242,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | --- | --- | --- |
 | Resource initialization or shutdown | `main.py` | [Services overview](../services/README.md) |
 | Origin rejection / 403 | `middleware.py`, `config.py` | [CSRF protection](#csrf-protection) |
+| Authentication rate-limit rejection / 429 | `dependencies.py`, `services/rate_limiter.py` | [Authentication rate limiting](#authentication-rate-limiting) |
 | Session lookup / 404 / locking / 409 | `dependencies.py` | [Sessions and equity jobs](../services/session-and-jobs.md) |
 | Invalid request body or response shape | `schemas.py`, `exception_handlers.py` | [REST contract](../../api/rest.md) |
 | Registration or duplicate username | `routers/users.py`, `services/users.py` | [User registration](../services/README.md#user-registration) |
@@ -235,7 +259,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 - Five routers are registered: session/board REST, player REST, filter REST, equity HTTP/SSE, and users (registration/authentication). The current implementation does **not** expose REST endpoints to delete or enumerate sessions.
 - Session expiration is lazy: `SessionManager.get_session()` checks a **30-minute** inactivity timeout, except while a job is unfinished. It does not run a periodic expiration sweep.
 - User accounts are persisted; authentication sessions remain process-local. Durable analysis-session storage, a distributed session registry, multi-worker coordination, and general broadcast subscriptions are not implemented.
-- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection is implemented; authentication rate limiting and bounded password processing are pending. This intermediate authentication implementation is not ready for public deployment.
+- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection and authentication rate limiting are implemented; bounded password processing is pending. This intermediate authentication implementation is not ready for public deployment.
 - HTTP validation and session/job conflicts use HTTP errors; calculation failures are represented in the SSE event payload with `status: "failed"` and an `error` message.
 
 ## Related documentation

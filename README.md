@@ -6,7 +6,7 @@
 
 PLO RangeLab is a full-stack application built around a custom Python equity engine. It supports weighted hand ranges, multiway equity calculations, and range filtering.
 
-**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration, authentication, and origin-based CSRF protection are implemented. Authentication hardening, analysis-session ownership, saved range persistence, and further UI improvements are in progress.
+**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented, including origin-based CSRF protection and authentication rate limiting. Authentication hardening, analysis-session ownership, saved range persistence, and further UI improvements are in progress.
 
 ## Features
 
@@ -21,6 +21,7 @@ PLO RangeLab is a full-stack application built around a custom Python equity eng
 - **User registration** with lowercase username normalization, Argon2id password hashing, and duplicate-username detection.
 - **Backend authentication** with login, logout, current-user lookup, secure session cookies, and expiring in-memory authentication sessions.
 - **Origin-based CSRF protection** for unsafe HTTP requests using a configured allowlist.
+- **Authentication rate limiting** with per-IP registration limits and per-IP and normalized-username login limits.
 
 ## Tech Stack
 
@@ -48,7 +49,7 @@ Equity calculations execute in dedicated worker threads to avoid blocking the AP
 
 FastAPI initializes the asynchronous database engine and session factory at startup. Registration persists accounts to PostgreSQL, and login retrieves them for password verification; connections are opened lazily when needed. Authentication sessions are held in a separate process-local registry with a fixed 24-hour lifetime. Analysis sessions, player ranges, filter states, and equity jobs also remain in memory.
 
-Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. Origin-based CSRF protection is implemented. Authentication rate limiting and bounded password processing are pending; do not expose this intermediate implementation publicly.
+Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. Origin-based CSRF protection and process-local authentication rate limiting are implemented. Bounded password processing is pending; do not expose this intermediate implementation publicly.
 
 ## Documentation
 
@@ -57,6 +58,7 @@ Technical documentation is organized by subsystem:
 - [Backend Architecture](docs/backend/README.md) — Backend components,
   responsibilities, and execution flows.
 - [Authentication Sessions](docs/backend/services/README.md#authentication-sessions) — Token storage, expiration, revocation, and lifecycle.
+- [Authentication Rate Limiting](docs/backend/api/README.md#authentication-rate-limiting) — Admission policy, limits, and HTTP rejection behavior.
 - [Database Infrastructure](docs/backend/database.md) — Database schema, asynchronous connectivity, migrations, development setup, and integration testing.
 - [Frontend Architecture](docs/frontend/README.md) — React application
   structure, component responsibilities, and workflows.
@@ -187,7 +189,7 @@ npm run build
 
 ## Roadmap
 
-- Add authentication rate limiting and bounded password processing.
+- Add bounded password processing.
 - Integrate registration, login, logout, and authentication state into the frontend.
 - Associate application sessions with authenticated users.
 - Implement range serialization and saved range persistence.
