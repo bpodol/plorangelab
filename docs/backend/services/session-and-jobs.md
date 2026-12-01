@@ -2,7 +2,7 @@
 
 ## Overview
 
-The session and equity-job services manage the **lifetime of application state** and the **execution of equity calculations**. They do not implement hand-range filtering or equity algorithms themselves.
+The session and equity-job services manage the **lifetime of application state** and the **execution of equity calculations**. They do not implement hand-range filtering or equity algorithms themselves. These are analysis sessions, not database sessions or [authentication sessions](README.md#authentication-sessions). They are not yet associated with authenticated user identities.
 
 - **`SessionManager`** stores sessions in memory and handles creation, lookup, inactivity expiration, deletion, and cleanup.
 - **`Session`** holds a session's `RangeManager`, optional `EquityJob`, last-activity timestamp, and lifecycle lock.

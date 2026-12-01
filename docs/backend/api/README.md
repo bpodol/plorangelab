@@ -2,7 +2,7 @@
 
 ## Overview
 
-The API layer exposes **REST endpoints** for user registration and in-memory session, board, player-range, and filter operations, plus **HTTP submit/cancel endpoints and SSE streaming** for asynchronous equity calculations. It handles transport validation and responses; range management, filter evaluation, and equity algorithms live in the services and domain modules.
+The API layer exposes **REST endpoints** for user registration, authentication, and in-memory analysis session, board, player-range, and filter operations, plus **HTTP submit/cancel endpoints and SSE streaming** for asynchronous equity calculations. It handles transport validation and responses; range management, filter evaluation, and equity algorithms live in the services and domain modules.
 
 Start with this document when investigating **how an incoming request reaches application state**. For the external client contracts, see [REST API](../../api/rest.md) and [Equity SSE protocol](../../api/sse.md).
 
@@ -10,11 +10,11 @@ Start with this document when investigating **how an incoming request reaches ap
 
 | Source | Responsibility |
 | --- | --- |
-| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared executor, database engine/session factory, router and exception-handler registration. |
-| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
+| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity executor, authentication manager/cleanup task, database engine/session factory, router and exception-handler registration. |
+| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
 | [`schemas.py`](../../../src/plorangelab/api/schemas.py) | Pydantic request/response shapes and basic field validation. |
 | [`exception_handlers.py`](../../../src/plorangelab/api/exception_handlers.py) | Application-wide sanitized request-validation errors. |
-| [`routers/users.py`](../../../src/plorangelab/api/routers/users.py) | User registration and HTTP conflict translation. |
+| [`routers/users.py`](../../../src/plorangelab/api/routers/users.py) | User registration, login, identity lookup, logout, cookie management, and HTTP error translation. |
 | [`routers/sessions.py`](../../../src/plorangelab/api/routers/sessions.py) | Session creation, session-wide PLO mode changes, and community board updates. |
 | [`routers/players.py`](../../../src/plorangelab/api/routers/players.py) | Add, replace, and remove player ranges. |
 | [`routers/filters.py`](../../../src/plorangelab/api/routers/filters.py) | Create, activate, clear, and delete filters/groups. |
@@ -27,10 +27,13 @@ FastAPI app (main.py)
 │   ├── Settings() → DATABASE_URL
 │   ├── load_resources() → EngineResources
 │   ├── create_db_engine() → create_session_factory() → app.state.db_session_factory
+│   ├── AuthSessionManager → app.state.auth_manager + cleanup task
 │   ├── ThreadPoolExecutor(max_workers=2) → app.state.executor
 │   └── SessionManager(resources) → app.state.session_manager
 │
-├── Users router → DbSession → register_user() → PostgreSQL
+├── Users router
+│   ├── DbSession → register_user()/login() → PostgreSQL
+│   └── AuthManager → login/me/logout → AuthSessionManager
 ├── RequestValidationError handler → sanitized HTTP 422
 │
 ├── REST routers (sessions, players, filters)
@@ -44,7 +47,7 @@ FastAPI app (main.py)
         └── worker → RangeManager.calculate_equity() → equity engine
 ```
 
-One database engine and session factory, one `SessionManager`, and one application-owned equity executor are shared within the FastAPI application process. Each session has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
+One database engine and session factory, one `SessionManager`, one `AuthSessionManager`, and one application-owned equity executor are shared within a FastAPI application lifespan. Each analysis session has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
 
 ## Application lifetime
 
@@ -52,15 +55,16 @@ One database engine and session factory, one `SessionManager`, and one applicati
 
 1. Load `Settings()` (requiring `DATABASE_URL`) and call `load_resources()` to prepare equity-engine resources.
 2. Create the asynchronous database engine and session factory.
-3. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
-4. Construct `SessionManager(resources)`.
-5. Publish the session factory, executor, and session manager on `app.state`.
+3. Construct `AuthSessionManager` and start its periodic cleanup loop as an asyncio task.
+4. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
+5. Construct `SessionManager(resources)`.
+6. Publish the session factory, executor, session manager, and authentication manager on `app.state`.
 
 The five routers (sessions, players, filters, equity SSE, users) and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
 
-`AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then disposes the database engine. Queued futures can be cancelled; already-running workers must finish cooperatively. Database connections are opened lazily; startup does not probe PostgreSQL.
+`AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then cancels and awaits the authentication cleanup task using `cancel_task()`, then disposes the database engine. Queued futures can be cancelled; already-running workers must finish cooperatively. Database connections are opened lazily; startup does not probe PostgreSQL.
 
-The session registry, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
+The authentication and analysis session registries, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
 
 ## REST request path
 
@@ -109,13 +113,19 @@ Board changes return `BoardResponse` containing six slot-aligned player snapshot
 
 See [REST API](../../api/rest.md) for the response fields and examples.
 
-### User registration request path
+### User registration and authentication request paths
 
 `POST /api/users` validates `RegisterUserRequest` and resolves `DbSession` through `get_db_session()`. The dependency yields and closes a request-scoped `AsyncSession`; it does not commit. The router passes the username and the original password from `SecretStr.get_secret_value()` to `register_user()`. The service normalizes the username, hashes the password, and owns the database transaction. The router translates `UsernameAlreadyExistsError` into HTTP 409 and returns an empty HTTP 201 on success.
 
 The application-wide `RequestValidationError` handler returns HTTP 422 with an allowlist of `type`, `loc`, and `msg` for each validation error. It omits raw `input` and `ctx` fields. Invalid requests do not invoke the endpoint or service, although dependencies may already have been resolved. Custom validators must not include secrets in messages or error locations. `SecretStr` alone does not protect raw invalid input.
 
-See [User registration](../services/README.md#user-registration) and [REST API](../../api/rest.md#register-user).
+`POST /api/users/login` validates `LoginRequest`, resolves `DbSession` and `AuthManager`, and passes the original credentials to `login()`. The service reads the account and verifies the password outside its database transaction. The router maps `InvalidCredentialsError` to HTTP 401; success returns an empty HTTP 200 and an opaque `session_token` cookie with `HttpOnly`, `Secure`, `SameSite=lax`, `Path=/`, and a maximum age matching `SESSION_TTL`.
+
+`get_auth_manager()` retrieves the shared manager from `app.state`. The asynchronous `get_authenticated_user_id()` dependency reads the optional cookie, resolves it through `get_user_id()`, and raises HTTP 401 when missing or invalid. The manager's state operations are invoked from the event loop; the synchronous dependency merely returns its reference. `AuthenticatedUserId` exposes the resolved UUID to `GET /api/users/me`, which returns `CurrentUserResponse` without a database query.
+
+`POST /api/users/logout` optionally revokes the presented token and deletes the cookie using the same path and security attributes. It returns HTTP 204 even without a valid session. It does not require the authenticated-user dependency or database access.
+
+See [User registration](../services/README.md#user-registration), [User login](../services/README.md#user-login), [Authentication sessions](../services/README.md#authentication-sessions), and the [REST API contract](../../api/rest.md#users).
 
 ## Equity HTTP/SSE request path
 
@@ -194,6 +204,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | Session lookup / 404 / locking / 409 | `dependencies.py` | [Sessions and equity jobs](../services/session-and-jobs.md) |
 | Invalid request body or response shape | `schemas.py`, `exception_handlers.py` | [REST contract](../../api/rest.md) |
 | Registration or duplicate username | `routers/users.py`, `services/users.py` | [User registration](../services/README.md#user-registration) |
+| Login, cookie, current user, logout, token expiry | `routers/users.py`, `dependencies.py`, `services/auth_session_manager.py` | [Authentication sessions](../services/README.md#authentication-sessions) |
 | Database session lifecycle | `dependencies.py`, `main.py` | [Database infrastructure](../database.md) |
 | Board and player mutations | `routers/sessions.py`, `routers/players.py` | [Range management](../services/range-management.md) |
 | Nested filter path or coverage | `routers/filters.py` | [Range management](../services/range-management.md) and [filter-expression engine](../filter-engine.md) |
@@ -203,9 +214,10 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 
 ## Current scope and limitations
 
-- Five routers are registered: session/board REST, player REST, filter REST, equity HTTP/SSE, and user registration. The current implementation does **not** expose REST endpoints to delete or enumerate sessions.
+- Five routers are registered: session/board REST, player REST, filter REST, equity HTTP/SSE, and users (registration/authentication). The current implementation does **not** expose REST endpoints to delete or enumerate sessions.
 - Session expiration is lazy: `SessionManager.get_session()` checks a **30-minute** inactivity timeout, except while a job is unfinished. It does not run a periodic expiration sweep.
-- User accounts are persisted, but authentication, durable analysis-session storage, a distributed session registry, multi-worker coordination, and general broadcast subscriptions are not implemented.
+- User accounts are persisted; authentication sessions remain process-local. Durable analysis-session storage, a distributed session registry, multi-worker coordination, and general broadcast subscriptions are not implemented.
+- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection, authentication rate limiting, and bounded password processing are pending. This intermediate authentication implementation is not ready for public deployment.
 - HTTP validation and session/job conflicts use HTTP errors; calculation failures are represented in the SSE event payload with `status: "failed"` and an `error` message.
 
 ## Related documentation

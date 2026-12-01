@@ -1,10 +1,13 @@
 """Configuration, database dependency, and API resource lifecycle tests."""
 
+import asyncio
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import ValidationError
 
@@ -92,16 +95,73 @@ async def test_db_session_closes_and_propagates_request_error() -> None:
     assert events == ["close"]
 
 
+@pytest_asyncio.fixture
+async def auth_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[SimpleNamespace]:
+    """Track real cleanup tasks without running the hourly timer."""
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+    tasks: list[asyncio.Task[None]] = []
+    events: list[str] = []
+
+    async def cleanup_loop() -> None:
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            stopped.set()
+            events.append("cancel_auth_cleanup")
+
+    def create_task(coro) -> asyncio.Task[None]:
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    manager = SimpleNamespace(cleanup_loop=Mock(side_effect=cleanup_loop))
+    constructor = Mock(return_value=manager)
+    monkeypatch.setattr(api_module, "AuthSessionManager", constructor)
+    # Replace only main's reference to asyncio, not the global module.
+    monkeypatch.setattr(
+        api_module,
+        "asyncio",
+        SimpleNamespace(
+            create_task=create_task,
+            to_thread=asyncio.to_thread,
+            CancelledError=asyncio.CancelledError,
+        ),
+    )
+
+    try:
+        yield SimpleNamespace(
+            manager=manager,
+            constructor=constructor,
+            tasks=tasks,
+            started=started,
+            stopped=stopped,
+            events=events,
+        )
+    finally:
+        # Prevent a regression in lifespan from leaking a task into other tests.
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
 @pytest.mark.asyncio
 async def test_lifespan_wires_resources_and_releases_them_in_order(
     monkeypatch: pytest.MonkeyPatch,
+    auth_lifecycle: SimpleNamespace,
 ) -> None:
     resources = object()
     engine = SimpleNamespace(dispose=AsyncMock())
     factory = object()
     manager = SimpleNamespace(clear=Mock())
     executor = SimpleNamespace(shutdown=Mock())
-    order: list[str] = []
+    order = auth_lifecycle.events
     engine.dispose.side_effect = lambda: order.append("dispose")
     manager.clear.side_effect = lambda: order.append("clear")
 
@@ -125,24 +185,37 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
         assert app.state.db_session_factory is factory
         assert app.state.session_manager is manager
         assert app.state.executor is executor
+        assert app.state.auth_manager is auth_lifecycle.manager
+        auth_lifecycle.constructor.assert_called_once_with()
+        auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
+        await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
+        assert len(auth_lifecycle.tasks) == 1
+        assert not auth_lifecycle.tasks[0].done()
         api_module.create_db_engine.assert_called_once_with(
             "postgresql+psycopg://localhost/test"
         )
         api_module.create_session_factory.assert_called_once_with(engine)
         api_module.SessionManager.assert_called_once_with(resources)
 
-    assert order == ["clear", "shutdown", "dispose"]
+    assert auth_lifecycle.tasks[0].cancelled()
+    assert auth_lifecycle.stopped.is_set()
+    assert order == ["clear", "shutdown", "cancel_auth_cleanup", "dispose"]
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_at", ["session_factory", "executor", "manager"])
+@pytest.mark.parametrize(
+    "failure_at", ["session_factory", "auth_manager", "executor", "manager"]
+)
 async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
     monkeypatch: pytest.MonkeyPatch,
     failure_at: str,
+    auth_lifecycle: SimpleNamespace,
 ) -> None:
     engine = SimpleNamespace(dispose=AsyncMock())
     executor = SimpleNamespace(shutdown=Mock())
+    if failure_at == "auth_manager":
+        auth_lifecycle.constructor.side_effect = RuntimeError("startup failed")
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/test")
     monkeypatch.setattr(api_module, "load_resources", Mock(return_value=object()))
     monkeypatch.setattr(api_module, "create_db_engine", Mock(return_value=engine))
@@ -187,10 +260,18 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
             pytest.fail("lifespan should not yield after startup failure")
 
     engine.dispose.assert_awaited_once_with()
-    if failure_at == "executor":
-        executor.shutdown.assert_not_called()
-    elif failure_at == "manager":
+    if failure_at in {"session_factory", "auth_manager"}:
+        assert not auth_lifecycle.tasks
+        auth_lifecycle.manager.cleanup_loop.assert_not_called()
+    else:
+        auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
+        assert len(auth_lifecycle.tasks) == 1
+        assert auth_lifecycle.tasks[0].cancelled()
+
+    if failure_at == "manager":
         executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+    else:
+        executor.shutdown.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -198,6 +279,7 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
 async def test_lifespan_continues_cleanup_after_callback_failure(
     monkeypatch: pytest.MonkeyPatch,
     failing_cleanup: str,
+    auth_lifecycle: SimpleNamespace,
 ) -> None:
     engine = SimpleNamespace(dispose=AsyncMock())
     manager = SimpleNamespace(clear=Mock())
@@ -225,7 +307,10 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
 
     with pytest.raises(RuntimeError):
         async with api_module.lifespan(FastAPI()):
-            pass
+            await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
 
+    assert len(auth_lifecycle.tasks) == 1
+    assert auth_lifecycle.tasks[0].cancelled()
+    assert auth_lifecycle.stopped.is_set()
     engine.dispose.assert_awaited_once_with()
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)

@@ -1,5 +1,5 @@
 import threading
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from psycopg.errors import NotNullViolation, UniqueViolation
@@ -9,10 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from plorangelab.db import User, create_user
-from plorangelab.security.passwords import verify_password
+from plorangelab.security.passwords import DUMMY_PASSWORD_HASH, verify_password
 from plorangelab.services import users as user_service
+from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.users import (
+    InvalidCredentialsError,
     UsernameAlreadyExistsError,
+    login,
     register_user,
 )
 
@@ -340,3 +343,240 @@ async def test_register_user_rejects_case_insensitive_duplicate(
     assert users[0].id == original_id
     assert users[0].username == "mixedcase_user"
     assert users[0].password_hash == original_hash
+
+
+@pytest.mark.asyncio
+async def test_login_returns_valid_token_for_normalized_username(
+    db_session: AsyncSession,
+) -> None:
+    auth_manager = AuthSessionManager()
+    password = " Example_password "
+    user = await register_user(db_session, "MixedCase_User", password)
+    user_id = user.id
+    db_session.expunge_all()
+
+    token = await login(db_session, auth_manager, "MIXEDCASE_USER", password)
+
+    assert isinstance(token, str)
+    assert token
+    assert auth_manager.get_user_id(token) == user_id
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("username", "password", "existing_user"),
+    [
+        ("existing_user", "wrong_password", True),
+        ("existing_user", " Example_PASSWORD ", True),
+        ("existing_user", "Example_password", True),
+        ("missing_user", "wrong_password", False),
+        ("missing_user", "dummypassword", False),
+    ],
+    ids=[
+        "incorrect-password",
+        "password-case-sensitive",
+        "password-whitespace-sensitive",
+        "missing-user",
+        "missing-user-matching-dummy-password",
+    ],
+)
+async def test_login_rejects_invalid_credentials_without_creating_session(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    username: str,
+    password: str,
+    existing_user: bool,
+) -> None:
+    user = await register_user(db_session, "existing_user", " Example_password ")
+    expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
+    auth_manager = AuthSessionManager()
+    verify_mock = Mock(wraps=verify_password)
+    create_session_mock = Mock(wraps=auth_manager.create_session)
+    monkeypatch.setattr(user_service, "verify_password", verify_mock)
+    monkeypatch.setattr(auth_manager, "create_session", create_session_mock)
+
+    with pytest.raises(InvalidCredentialsError):
+        await login(db_session, auth_manager, username, password)
+
+    verify_mock.assert_called_once_with(password, expected_hash)
+    create_session_mock.assert_not_called()
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+async def test_login_creates_independent_sessions(
+    db_session: AsyncSession,
+) -> None:
+    auth_manager = AuthSessionManager()
+    first_user = await register_user(db_session, "first_user", "first_password")
+    second_user = await register_user(db_session, "second_user", "second_password")
+
+    first_token = await login(db_session, auth_manager, "first_user", "first_password")
+    second_token = await login(db_session, auth_manager, "first_user", "first_password")
+    third_token = await login(
+        db_session, auth_manager, "second_user", "second_password"
+    )
+
+    assert len({first_token, second_token, third_token}) == 3
+    assert auth_manager.get_user_id(first_token) == first_user.id
+    assert auth_manager.get_user_id(second_token) == first_user.id
+    assert auth_manager.get_user_id(third_token) == second_user.id
+
+    auth_manager.revoke_session(first_token)
+
+    assert auth_manager.get_user_id(first_token) is None
+    assert auth_manager.get_user_id(second_token) == first_user.id
+    assert auth_manager.get_user_id(third_token) == second_user.id
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_user", [True, False])
+async def test_login_verifies_password_off_thread_after_transaction_ends(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_user: bool,
+) -> None:
+    auth_manager = AuthSessionManager()
+    password = "example_password"
+    user = await register_user(db_session, "existing_user", password)
+    username = user.username if existing_user else "missing_user"
+    expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
+    user_id = user.id
+    event_loop_thread_id = threading.get_ident()
+    transaction_ended = threading.Event()
+    verification_calls: list[tuple[int, bool, str, str]] = []
+
+    def record_transaction_end(
+        session: Session,
+        transaction: SessionTransaction,
+    ) -> None:
+        if transaction.parent is None:
+            transaction_ended.set()
+
+    def recording_verify_password(password: str, password_hash: str) -> bool:
+        verification_calls.append(
+            (
+                threading.get_ident(),
+                transaction_ended.is_set(),
+                password,
+                password_hash,
+            )
+        )
+        return verify_password(password, password_hash)
+
+    monkeypatch.setattr(user_service, "verify_password", recording_verify_password)
+    event.listen(
+        db_session.sync_session,
+        "after_transaction_end",
+        record_transaction_end,
+    )
+
+    try:
+        if existing_user:
+            token = await login(db_session, auth_manager, username, password)
+            assert auth_manager.get_user_id(token) == user_id
+        else:
+            with pytest.raises(InvalidCredentialsError):
+                await login(db_session, auth_manager, username, password)
+    finally:
+        event.remove(
+            db_session.sync_session,
+            "after_transaction_end",
+            record_transaction_end,
+        )
+
+    assert len(verification_calls) == 1
+    (thread_id, ended_before_verification, actual_password, actual_hash) = (
+        verification_calls[0]
+    )
+    assert thread_id != event_loop_thread_id
+    assert ended_before_verification is True
+    assert actual_password == password
+    assert actual_hash == expected_hash
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+async def test_login_propagates_database_lookup_failure(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    auth_manager = AuthSessionManager()
+    error = RuntimeError("User lookup failed")
+    original_lookup = user_service.get_user_by_username
+    verify_mock = Mock(wraps=verify_password)
+    create_session_mock = Mock(wraps=auth_manager.create_session)
+
+    async def failing_lookup(session: AsyncSession, username: str) -> User | None:
+        await original_lookup(session, username)
+        raise error
+
+    monkeypatch.setattr(user_service, "get_user_by_username", failing_lookup)
+    monkeypatch.setattr(user_service, "verify_password", verify_mock)
+    monkeypatch.setattr(auth_manager, "create_session", create_session_mock)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await login(db_session, auth_manager, "missing_user", "example_password")
+
+    assert exc_info.value is error
+    verify_mock.assert_not_called()
+    create_session_mock.assert_not_called()
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+async def test_login_propagates_transaction_completion_failure(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await register_user(db_session, "existing_user", "example_password")
+    auth_manager = AuthSessionManager()
+    error = RuntimeError("Commit failed")
+    verify_mock = Mock(wraps=verify_password)
+    create_session_mock = Mock(wraps=auth_manager.create_session)
+    monkeypatch.setattr(user_service, "verify_password", verify_mock)
+    monkeypatch.setattr(auth_manager, "create_session", create_session_mock)
+
+    def fail_commit(session: Session) -> None:
+        raise error
+
+    event.listen(db_session.sync_session, "before_commit", fail_commit)
+
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            await login(db_session, auth_manager, "existing_user", "example_password")
+    finally:
+        event.remove(db_session.sync_session, "before_commit", fail_commit)
+
+    assert exc_info.value is error
+    verify_mock.assert_not_called()
+    create_session_mock.assert_not_called()
+    assert not db_session.in_transaction()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_user", [True, False])
+async def test_login_propagates_password_verification_failure(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_user: bool,
+) -> None:
+    user = await register_user(db_session, "existing_user", "example_password")
+    username = user.username if existing_user else "missing_user"
+    expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
+    auth_manager = AuthSessionManager()
+    error = RuntimeError("Password verification failed")
+    verify_mock = Mock(side_effect=error)
+    create_session_mock = Mock(wraps=auth_manager.create_session)
+    monkeypatch.setattr(user_service, "verify_password", verify_mock)
+    monkeypatch.setattr(auth_manager, "create_session", create_session_mock)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await login(db_session, auth_manager, username, "example_password")
+
+    assert exc_info.value is error
+    verify_mock.assert_called_once_with("example_password", expected_hash)
+    create_session_mock.assert_not_called()
+    assert not db_session.in_transaction()

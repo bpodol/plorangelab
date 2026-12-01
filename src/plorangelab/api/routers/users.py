@@ -1,9 +1,19 @@
-from fastapi import APIRouter, HTTPException, Response, status
+"""Expose user registration, cookie-based authentication, and logout routes."""
 
-from plorangelab.services.users import UsernameAlreadyExistsError, register_user
+from typing import Annotated
 
-from ..dependencies import DbSession
-from ..schemas import RegisterUserRequest
+from fastapi import APIRouter, Cookie, HTTPException, Response, status
+
+from plorangelab.services.auth_session_manager import SESSION_TTL
+from plorangelab.services.users import (
+    InvalidCredentialsError,
+    UsernameAlreadyExistsError,
+    login,
+    register_user,
+)
+
+from ..dependencies import AuthenticatedUserId, AuthManager, DbSession
+from ..schemas import CurrentUserResponse, LoginRequest, RegisterUserRequest
 
 router = APIRouter(
     prefix="/api/users",
@@ -13,6 +23,12 @@ router = APIRouter(
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_class=Response)
 async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Response:
+    """Register a user and return HTTP 201 with an empty body.
+
+    Returns HTTP 409 if the username is already registered. Registration
+    does not create an authentication session.
+    """
+
     try:
         await register_user(
             db_session, request.username, request.password.get_secret_value()
@@ -24,3 +40,82 @@ async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Re
         ) from exc
 
     return Response(status_code=status.HTTP_201_CREATED)
+
+
+@router.post("/login", status_code=status.HTTP_200_OK, response_class=Response)
+async def login_user(
+    db_session: DbSession,
+    auth_manager: AuthManager,
+    request: LoginRequest,
+) -> Response:
+    """Authenticate a user and issue a session cookie.
+
+    Success returns HTTP 200 with an empty body and a Secure, HttpOnly,
+    SameSite=Lax cookie. Invalid credentials return HTTP 401.
+    """
+
+    try:
+        token = await login(
+            db_session,
+            auth_manager,
+            request.username,
+            request.password.get_secret_value(),
+        )
+    except InvalidCredentialsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+        ) from exc
+
+    response = Response(status_code=status.HTTP_200_OK)
+
+    response.set_cookie(
+        key="session_token",
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        max_age=int(SESSION_TTL.total_seconds()),
+        path="/",
+    )
+
+    return response
+
+
+@router.get("/me", response_model=CurrentUserResponse)
+async def get_current_user(
+    user_id: AuthenticatedUserId,
+) -> CurrentUserResponse:
+    """Return the authenticated user's ID.
+
+    Missing, invalid, or expired authentication sessions return HTTP 401.
+    """
+
+    return CurrentUserResponse(user_id=user_id)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def logout_user(
+    auth_manager: AuthManager,
+    session_token: Annotated[str | None, Cookie()] = None,
+) -> Response:
+    """Revoke the presented session token and delete its cookie.
+
+    Returns HTTP 204 even if the cookie is missing or the token is unknown.
+    Other authentication sessions are not revoked.
+    """
+
+    if session_token is not None:
+        auth_manager.revoke_session(session_token)
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    response.delete_cookie(
+        key="session_token",
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+
+    return response

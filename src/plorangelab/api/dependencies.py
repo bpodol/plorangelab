@@ -1,19 +1,21 @@
 """Provide FastAPI dependencies and session access guards.
 
-Resolves application sessions, validates player slot indices,
-and provides context managers for synchronized session access.
+Resolves analysis sessions and authenticated user identities, supplies
+request-scoped database sessions, and validates player slot indices.
 
-Mutation guards prevent changes to session state while an
+Mutation guards prevent changes to analysis session state while an
 equity calculation is pending or running.
 """
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, HTTPException, Path, Request
+from fastapi import Cookie, Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import Session, SessionManager
 
 PlayerId = Annotated[int, Path(ge=0, le=5)]
@@ -125,6 +127,11 @@ def editable_session(session: Session) -> Iterator[None]:
 async def get_db_session(
     request: Request,
 ) -> AsyncIterator[AsyncSession]:
+    """Yield a request-scoped database session and close it on exit.
+
+    Transaction boundaries are managed by the caller, not this dependency.
+    """
+
     factory = request.app.state.db_session_factory
 
     async with factory() as session:
@@ -132,3 +139,52 @@ async def get_db_session(
 
 
 DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+
+
+def get_auth_manager(request: Request) -> AuthSessionManager:
+    """Retrieve the shared authentication session manager."""
+
+    return request.app.state.auth_manager
+
+
+AuthManager = Annotated[
+    AuthSessionManager,
+    Depends(get_auth_manager),
+]
+
+
+async def get_authenticated_user_id(
+    auth_manager: AuthManager,
+    session_token: Annotated[str | None, Cookie()] = None,
+) -> UUID:
+    """Resolve the authenticated user's ID from the session cookie.
+
+    Authentication uses the in-memory session registry without querying
+    the database. Expired sessions are rejected even before periodic cleanup.
+
+    Raises:
+        HTTPException: 401 if the cookie is missing or the token is invalid
+            or expired.
+    """
+
+    if session_token is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required",
+        )
+
+    user_id = auth_manager.get_user_id(session_token)
+
+    if user_id is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired authentication session",
+        )
+
+    return user_id
+
+
+AuthenticatedUserId = Annotated[
+    UUID,
+    Depends(get_authenticated_user_id),
+]

@@ -1,15 +1,15 @@
 """Define Pydantic request and response models for the API.
 
-Provides validation and serialization contracts for session,
-player range, board, filter, and equity operations.
+Provides validation and serialization contracts for analysis sessions,
+player ranges, boards, filters, equity calculations, and user authentication.
 
-Models are shared between REST endpoints and WebSocket
-message construction where applicable.
+Equity streaming models describe server-sent events (SSE).
 """
 
 from __future__ import annotations
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -187,6 +187,12 @@ class EquityResponseSSE(BaseModel):
 
 
 class RegisterUserRequest(BaseModel):
+    """Validate registration credentials before passing them to the service.
+
+    Passwords use SecretStr to mask their representation. Usernames are
+    normalized by the service rather than this model.
+    """
+
     username: str = Field(
         min_length=3,
         max_length=32,
@@ -196,3 +202,27 @@ class RegisterUserRequest(BaseModel):
         min_length=8,
         max_length=128,
     )
+
+
+class LoginRequest(BaseModel):
+    """Validate login credentials without applying registration password rules.
+
+    Non-empty passwords shorter than the registration minimum are accepted
+    for verification. Passwords are not normalized.
+    """
+
+    username: str = Field(
+        min_length=3,
+        max_length=32,
+        pattern=r"^[a-zA-Z0-9_]+$",
+    )
+    password: SecretStr = Field(
+        min_length=1,
+        max_length=128,
+    )
+
+
+class CurrentUserResponse(BaseModel):
+    """Return the user ID associated with a valid authentication session."""
+
+    user_id: UUID

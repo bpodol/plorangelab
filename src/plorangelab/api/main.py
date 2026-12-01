@@ -1,7 +1,7 @@
 """Initialize the FastAPI application and manage shared resources.
 
-Loads equity engine resources, creates the session registry and
-thread pool, registers API routers, and coordinates shutdown.
+Loads equity engine resources, initializes database and session managers,
+registers API routers, and coordinates background tasks and shutdown.
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from plorangelab.bootstrap import load_resources
 from plorangelab.config import Settings
 from plorangelab.db import create_db_engine, create_session_factory
+from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
@@ -24,27 +25,43 @@ from .routers.sessions import router as sessions_router
 from .routers.users import router as users_router
 
 
+async def cancel_task(task: asyncio.Task[None]) -> None:
+    """Request task cancellation and await its termination.
+
+    Suppresses CancelledError; other task failures propagate.
+    """
+
+    task.cancel()
+
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize shared resources and release them on application shutdown.
 
     Startup:
-        Load precomputed equity engine resources.
-        Create the in-memory SessionManager.
-        Create a ThreadPoolExecutor with two workers.
+        Load configuration and precomputed equity engine resources.
+        Create the database engine and session factory.
+        Create the authentication session manager and start its cleanup task.
+        Create the two-worker equity executor and analysis session manager.
 
     Shutdown:
-        Close all registered sessions and request cancellation
-        of their unfinished equity calculations.
-        Shut down the executor, cancelling queued futures and
-        waiting for running workers to finish.
+        Clear analysis sessions and request cancellation of unfinished jobs.
+        Shut down the equity executor, cancelling queued futures and waiting
+        for running workers to finish.
+        Cancel and await the authentication cleanup task.
+        Dispose of the database engine.
 
-    Resources are stored on app.state for use by API handlers.
+    Resources are stored on app.state for use by API handlers. Registered
+    cleanup callbacks also run if startup fails after acquiring resources.
 
     Notes:
         Running equity calculations use cooperative cancellation.
-        Executor shutdown waits for running workers to exit rather
-        than forcibly terminating their threads.
+        Authentication sessions are held in memory for this lifespan.
     """
 
     settings = Settings()
@@ -55,6 +72,10 @@ async def lifespan(app: FastAPI):
         stack.push_async_callback(engine.dispose)
 
         db_session_factory = create_session_factory(engine)
+
+        auth_manager = AuthSessionManager()
+        cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
+        stack.push_async_callback(cancel_task, cleanup_task)
 
         executor = ThreadPoolExecutor(max_workers=2)
         stack.push_async_callback(
@@ -70,6 +91,7 @@ async def lifespan(app: FastAPI):
         app.state.db_session_factory = db_session_factory
         app.state.session_manager = session_manager
         app.state.executor = executor
+        app.state.auth_manager = auth_manager
 
         yield
 

@@ -4,7 +4,7 @@
 
 PLO RangeLab uses PostgreSQL for persistent user accounts and defines a schema for future saved poker ranges. The `db` package defines the database schema and provides factories for asynchronous database access. Alembic manages schema creation and evolution independently of the application runtime.
 
-FastAPI owns the asynchronous engine and session factory. User registration uses request-scoped database sessions and persists user accounts through the user repository. Login, authentication sessions, saved-range operations, and range serialization are not implemented.
+FastAPI owns the asynchronous engine and session factory. Registration and login use request-scoped database sessions and the user repository to persist and retrieve accounts. Authentication sessions are maintained in memory, not PostgreSQL. Saved-range operations and range serialization are not implemented.
 
 Application sessions, player range states, boards, filter trees, and equity jobs remain in memory. Their lifecycle is described in [Sessions and equity jobs](services/session-and-jobs.md) and [Range management](services/range-management.md).
 
@@ -163,6 +163,7 @@ A SQLAlchemy session is unrelated to an application analysis session or an authe
 
 - `api/dependencies.py`: `get_db_session()` creates an `AsyncSession` from the application session factory, yields it through `DbSession`, and closes it when the request dependency exits. It does not automatically commit.
 - `services/users.py`: `register_user()` owns the transaction using `async with session.begin()`. It expects a session without an active transaction, hashes the password before starting the transaction, and returns only after successful transaction completion. Exceptions inside the transaction cause rollback; the service translates the username uniqueness violation after leaving the transaction context.
+- `services/users.py`: `login()` owns a lookup transaction using `async with session.begin()` and expects a session without an active transaction. It reads the user by normalized username, ends the transaction, then verifies the password and creates an authentication session on success. Accessing the loaded user attributes after the transaction relies on `expire_on_commit=False`.
 - `db/repositories/users.py`: repository functions execute queries and flush writes without committing or rolling back the caller's transaction.
 
 ### User repository
@@ -173,7 +174,7 @@ A SQLAlchemy session is unrelated to an application analysis session or an authe
 | `get_user_by_username(session, username)` | Retrieve a user by the supplied username or return `None`; does not normalize the input. |
 | `create_user(session, username, password_hash)` | Add and flush a user, then return the ORM object; does not commit. |
 
-Repositories accept already-prepared data and propagate database errors. For registration behavior, see the [services overview](services/README.md#user-registration).
+Repositories accept already-prepared data and propagate database errors. For registration and login behavior, see the [services overview](services/README.md#user-registration).
 
 ## Local development setup
 
@@ -361,8 +362,9 @@ The integration suite exercises:
 - Database-level cascade deletion without affecting another user's ranges.
 - User repository lookups, flush-without-commit behavior, and uniqueness violations (`test_user_repository.py`).
 - Registration persistence, password hashing and offloading, lowercase normalization, duplicate detection, exception propagation, and transaction rollback (`test_user_service.py`).
+- Login credential verification, username normalization, dummy-hash verification for unknown users, independent authentication sessions, transaction boundaries, and failure propagation (`test_user_service.py`).
 
-API tests use the real application with a placeholder database URL and mock the registration service, so they do not verify the full HTTP-to-PostgreSQL path. Savepoint-based service tests do not verify cross-connection commit visibility or concurrent registration requests.
+API tests use the real application with a placeholder database URL and mock the registration and login services, so they do not verify the full HTTP-to-PostgreSQL path. Savepoint-based service tests do not verify cross-connection commit visibility or concurrent registration requests.
 
 Constraint tests inspect PostgreSQL SQLSTATE codes and, where applicable, constraint or column names to distinguish expected violations from unrelated errors. Binary persistence tests use arbitrary bytes; they do not test a poker range serialization format.
 
@@ -374,11 +376,11 @@ Docker must be available on the runner. No separate PostgreSQL service declarati
 
 ## Key boundaries and current limitations
 
-- **Infrastructure versus business logic:** The `db` package provides schema definitions, database resource factories, and user repositories. Registration is implemented in the service and API layers; authentication and saved-range services are not implemented.
-- **Persistent data versus application state:** The database schema covers users and saved ranges only. Application analysis sessions and active equity jobs remain process-local. Authentication session storage is not implemented.
+- **Infrastructure versus business logic:** The `db` package provides schema definitions, database resource factories, and user repositories. Registration and authentication are implemented in the service and API layers; saved-range services are not implemented.
+- **Persistent data versus application state:** The database schema covers users and saved ranges only. Application analysis sessions and active equity jobs remain process-local. Authentication sessions are held in a separate in-memory registry and are not persisted.
 - **Schema versus serialization:** `BYTEA` provides binary storage but does not define or validate the format of a saved poker range.
 - **Migrations versus runtime access:** Alembic owns schema evolution; the asynchronous application engine is not responsible for creating tables.
 - **Testing versus development:** Integration tests provision their own PostgreSQL database. They must not fall back to the development URL.
-- **Runtime integration versus infrastructure readiness:** FastAPI initializes the database engine and injects request-scoped database sessions; the registration service owns its transaction. Production provisioning, database privileges, and operational recovery remain outside the current scope.
+- **Runtime integration versus infrastructure readiness:** FastAPI initializes the database engine and injects request-scoped database sessions; the user service owns registration and login transactions. Production provisioning, database privileges, and operational recovery remain outside the current scope.
 
 See the [backend architecture overview](README.md) for the existing application execution paths and service ownership boundaries.
