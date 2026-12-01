@@ -7,7 +7,7 @@ Mutation guards prevent changes to analysis session state while an
 equity calculation is pending or running.
 """
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import contextmanager
 from math import ceil
 from typing import Annotated
@@ -72,7 +72,7 @@ SessionDep = Annotated[Session, Depends(get_session)]
 
 
 @contextmanager
-def locked_session(session: Session) -> Iterator[None]:
+def locked_session(session: Session) -> Generator[None]:
     """Hold a session's lock while accessing its mutable state.
 
     Rechecks whether the session has been closed after acquiring
@@ -102,7 +102,7 @@ def locked_session(session: Session) -> Iterator[None]:
 
 
 @contextmanager
-def editable_session(session: Session) -> Iterator[None]:
+def editable_session(session: Session) -> Generator[None]:
     """Allow session mutations only when no equity job is running.
 
     Acquires the session lock through locked_session(), verifies
@@ -130,7 +130,7 @@ def editable_session(session: Session) -> Iterator[None]:
 
 async def get_db_session(
     request: Request,
-) -> AsyncIterator[AsyncSession]:
+) -> AsyncGenerator[AsyncSession]:
     """Yield a request-scoped database session and close it on exit.
 
     Transaction boundaries are managed by the caller, not this dependency.
