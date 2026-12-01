@@ -15,6 +15,7 @@ This page is the **entry point for investigating the backend codebase**. It maps
 | How FastAPI initializes resources and handles HTTP and SSE requests | [API architecture](api/README.md) |
 | Which service owns registration, authentication, analysis sessions, player ranges, filters, and calculation jobs | [Services overview](services/README.md) |
 | Authentication token lifetime, storage and revocation | [Authentication sessions](services/README.md#authentication-sessions) |
+| Registration/login rate-limit policy and token bucket behavior | [API rate limiting](api/README.md#authentication-rate-limiting) and [RateLimiter](services/README.md#rate-limiting) |
 | Database schema, asynchronous connectivity, migrations, and integration testing | [Database infrastructure](database.md) |
 | Player slots, board transitions, per-street ranges, filter trees, and weighted coverage | [Range management](services/range-management.md) |
 | Session expiry, equity job status, worker execution, progress, and cancellation | [Sessions and equity jobs](services/session-and-jobs.md) |
@@ -35,8 +36,10 @@ FastAPI application (api/main.py)
 │   └── five-card hand-ranking tables
 ├── startup: database engine and session factory
 ├── startup: AuthSessionManager and periodic cleanup task
+├── startup: three RateLimiter instances and periodic cleanup tasks
 ├── HTTP middleware: origin-based CSRF protection
 ├── Users router
+│   ├── registration/login → rate-limit dependencies → RateLimiter
 │   ├── registration/login → DbSession → user repository → PostgreSQL
 │   └── login/me/logout → AuthSessionManager (in-memory identity registry)
 ├── Analysis HTTP routers (sessions, players, filters, equity SSE)
@@ -117,7 +120,7 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 - **Concurrency versus failure atomicity:** Clone-based range updates avoid publishing partially modified state after a failed operation. Session locks and REST mutation guards coordinate API-mediated access; they are not a general guarantee that every backend object is safe for arbitrary concurrent mutation.
 - **Persistence versus application state:** The `db` package defines persistent user and saved range models. Authentication sessions, analysis sessions, player ranges, filter states, and equity jobs remain process-local and are not persisted to PostgreSQL.
 - **Database infrastructure versus business logic:** The database layer provides ORM models, engine/session factories, and user repositories. The user service owns transactions and password hashing/verification coordination. Range serialization and saved-range operations are not yet implemented.
-- **Authentication versus authorization:** `AuthSessionManager` resolves authenticated identity. Analysis sessions are not yet associated with users, and analysis endpoints do not enforce ownership. Origin-based CSRF protection is implemented at the API boundary; authentication rate limiting and bounded password processing remain pending.
+- **Authentication versus authorization:** `AuthSessionManager` resolves authenticated identity. Analysis sessions are not yet associated with users, and analysis endpoints do not enforce ownership. Origin-based CSRF protection and authentication rate limiting are enforced at the API boundary; bounded password processing remains pending.
 
 ## Where to investigate a problem
 

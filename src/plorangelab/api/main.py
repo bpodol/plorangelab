@@ -1,8 +1,8 @@
 """Initialize the FastAPI application and manage shared resources.
 
-Loads equity engine resources, initializes database and session managers,
-registers API routers and middleware, and coordinates background tasks
-and shutdown.
+Loads equity engine resources, initializes database and session managers
+and rate limiters, registers API routers and middleware, and coordinates
+background tasks and shutdown.
 """
 
 import asyncio
@@ -50,13 +50,14 @@ async def lifespan(app: FastAPI):
         Load configuration and precomputed equity engine resources.
         Create the database engine and session factory.
         Create the authentication session manager and start its cleanup task.
+        Create three authentication rate limiters and start their cleanup tasks.
         Create the two-worker equity executor and analysis session manager.
 
     Shutdown:
         Clear analysis sessions and request cancellation of unfinished jobs.
         Shut down the equity executor, cancelling queued futures and waiting
         for running workers to finish.
-        Cancel and await the authentication cleanup task.
+        Cancel and await the rate limiter and authentication cleanup tasks.
         Dispose of the database engine.
 
     Resources are stored on app.state for use by API handlers. The configured
@@ -65,7 +66,8 @@ async def lifespan(app: FastAPI):
 
     Notes:
         Running equity calculations use cooperative cancellation.
-        Authentication sessions are held in memory for this lifespan.
+        Authentication sessions and rate limiter buckets are process-local
+        and held in memory for this lifespan.
     """
 
     settings = Settings()

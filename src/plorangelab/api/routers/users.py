@@ -36,8 +36,9 @@ router = APIRouter(
 async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Response:
     """Register a user and return HTTP 201 with an empty body.
 
-    Returns HTTP 409 if the username is already registered. Registration
-    does not create an authentication session.
+    Returns HTTP 409 if the username is already registered or HTTP 429
+    if the per-IP registration limit is exceeded. Registration does not
+    create an authentication session.
     """
 
     try:
@@ -68,6 +69,8 @@ async def login_user(
 
     Success returns HTTP 200 with an empty body and a Secure, HttpOnly,
     SameSite=Lax cookie. Invalid credentials return HTTP 401.
+    Exceeding either the IP or normalized username rate limit returns
+    HTTP 429 with a Retry-After header.
     """
 
     try:

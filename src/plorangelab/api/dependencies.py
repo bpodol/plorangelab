@@ -1,7 +1,8 @@
 """Provide FastAPI dependencies and session access guards.
 
 Resolves analysis sessions and authenticated user identities, supplies
-request-scoped database sessions, and validates player slot indices.
+request-scoped database sessions, validates player slot indices, and
+enforces authentication rate limits.
 
 Mutation guards prevent changes to analysis session state while an
 equity calculation is pending or running.
@@ -195,6 +196,15 @@ AuthenticatedUserId = Annotated[
 
 
 def get_client_ip(request: Request) -> str:
+    """Resolve the client address provided by the ASGI server.
+
+    Forwarded headers are not parsed here. Deployments behind a reverse
+    proxy must configure trusted proxy handling at the server boundary.
+
+    Raises:
+        HTTPException: 400 if client address information is unavailable.
+    """
+
     if request.client is None:
         raise HTTPException(
             status_code=400,
@@ -205,6 +215,13 @@ def get_client_ip(request: Request) -> str:
 
 
 def enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
+    """Consume one token or reject the request.
+
+    Raises:
+        HTTPException: 429 if the bucket lacks a token, with Retry-After
+            specifying the estimated wait in whole seconds, rounded up.
+    """
+
     allowed, retry_after = limiter.try_acquire(key)
 
     if not allowed:
@@ -218,6 +235,12 @@ def enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
 async def enforce_registration_rate_limit(
     request: Request,
 ) -> None:
+    """Enforce the registration limit per client IP before service execution.
+
+    Admitted attempts consume a token regardless of registration outcome.
+    Runs on the event loop that owns the shared limiter.
+    """
+
     ip = get_client_ip(request)
 
     enforce_rate_limit(
@@ -230,6 +253,16 @@ async def enforce_login_rate_limit(
     http_request: Request,
     request: LoginRequest,
 ) -> None:
+    """Enforce login limits per client IP and normalized username.
+
+    Check the IP bucket first, then the lowercase username bucket.
+    An IP rejection leaves the username bucket untouched. A username
+    rejection does not refund the IP token.
+
+    Admitted attempts consume tokens regardless of authentication outcome.
+    Runs on the event loop that owns the shared limiters.
+    """
+
     ip = get_client_ip(http_request)
 
     enforce_rate_limit(

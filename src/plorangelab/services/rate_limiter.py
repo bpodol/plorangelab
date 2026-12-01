@@ -1,3 +1,5 @@
+"""Provide process-local token bucket rate limiting for keyed requests."""
+
 import asyncio
 import math
 from collections.abc import Callable
@@ -7,6 +9,8 @@ from time import monotonic
 
 @dataclass
 class TokenBucket:
+    """Store the token balance and the clock time of its last update."""
+
     tokens: float
     last_updated: float
 
@@ -14,10 +18,15 @@ class TokenBucket:
 class RateLimiter:
     """Implement an in-memory token bucket rate limiter.
 
-    Designed for access from a single asyncio event loop.
-    Not thread-safe or shared across processes.
+    Each key starts with a full bucket. Tokens replenish continuously
+    according to elapsed monotonic time, up to the configured capacity.
+    Refill is calculated lazily rather than by a periodic refill task.
 
-    Refill rate is expressed in tokens per second.
+    Designed for access from a single asyncio event loop.
+    Not thread-safe, shared across processes, or persisted across restarts.
+
+    Buckets that have fully replenished can be removed without changing
+    admission behavior. The number of distinct stored keys is not capped.
     """
 
     def __init__(
@@ -28,6 +37,19 @@ class RateLimiter:
         clock: Callable[[], float] = monotonic,
         cleanup_interval: float = 60,
     ) -> None:
+        """Configure the limiter.
+
+        Args:
+            capacity: Maximum tokens per bucket and initial burst size.
+            refill_rate: Tokens replenished per second.
+            clock: Nondecreasing time source returning seconds.
+            cleanup_interval: Seconds between cleanup passes.
+
+        Raises:
+            ValueError: If capacity is below one or the refill rate or
+                cleanup interval is nonfinite or nonpositive.
+        """
+
         if capacity < 1:
             raise ValueError("Capacity must be at least one")
 
@@ -56,13 +78,20 @@ class RateLimiter:
         )
 
     def try_acquire(self, key: str) -> tuple[bool, float]:
-        """Attempt to consume one token.
+        """Attempt to consume one token for a key.
+
+        Update the bucket balance from elapsed time. A rejected attempt
+        consumes no token.
+
+        Args:
+            key: Identifier of the independent bucket to use.
 
         Returns:
-            A tuple containing whether the request is allowed
-            and the number of seconds until another attempt
-            can be accepted. The retry time is zero on success.
+            A pair of (allowed, retry_after_seconds). The retry time is
+            zero on success; otherwise it estimates the time until one
+            token is available, assuming no intervening consumption.
         """
+
         now = self._clock()
 
         bucket = self._buckets.get(key)
@@ -86,7 +115,11 @@ class RateLimiter:
         return False, retry_after
 
     def remove_full_buckets(self) -> None:
-        """Remove buckets that have fully replenished."""
+        """Remove fully replenished buckets without consuming any tokens.
+
+        A subsequent attempt for a removed key starts with a full bucket,
+        equivalent to retaining its replenished balance.
+        """
         now = self._clock()
 
         full_keys = [
@@ -99,6 +132,8 @@ class RateLimiter:
             del self._buckets[key]
 
     async def cleanup_loop(self) -> None:
+        """Periodically remove full buckets until the owning task is cancelled."""
+
         while True:
             await asyncio.sleep(self._cleanup_interval)
             self.remove_full_buckets()

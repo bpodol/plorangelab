@@ -219,6 +219,8 @@ Backend registration (`POST /api/users`) is not yet integrated into the frontend
 
 The backend rejects unsafe requests with missing or untrusted origins using HTTP 403 and `{"detail": "Invalid request origin"}`. The existing string-detail error handling applies. Configure the backend allowlist to match the actual frontend origin and ensure the development/deployment proxy preserves the browser-provided `Origin` header. Browser code does not need to set this header manually. The GET SSE stream is exempt from the origin check; submit and cancel requests are not. See [request origin policy](../api/rest.md#request-origin-policy).
 
+Registration and login can also return HTTP 429 with `{"detail": "Too many requests"}` and a `Retry-After` header in whole seconds. The existing string-detail handling extracts the error message but does not expose the retry delay or implement a retry policy. When integrating authentication, preserve the retry information and avoid immediate automatic retries; multiple login buckets can independently reject an attempt. See the [authentication rate-limit contract](../api/rest.md#authentication-rate-limits).
+
 The generic `T` is a **compile-time TypeScript expectation**, not runtime JSON validation. Error presentation belongs to the calling hook or `App`, not the API client.
 
 ## Equity HTTP and SSE flow

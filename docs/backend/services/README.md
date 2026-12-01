@@ -2,7 +2,7 @@
 
 ## Start here
 
-The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, and **user registration and authentication**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
+The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, **user registration and authentication**, and **rate limiting**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
 
 This page is a **navigation map**: use it to find which component owns a behavior, then follow the subsystem document or source file for details.
 
@@ -37,6 +37,9 @@ login() (users.py)
 |-- security/passwords.py (password verification)
 `-- AuthSessionManager (auth_session_manager.py)
     `-- in-memory authentication sessions
+
+RateLimiter (rate_limiter.py)
+`-- per-key TokenBucket state
 ```
 
 Each session owns a `RangeManager`. The session may also reference a job created with `start_equity_job()`. The application caller attaches and coordinates that job; it is **not automatically registered by the job factory**.
@@ -50,6 +53,7 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 | User registration, username normalization, duplicate detection | [User registration](#user-registration) | [`users.py`](../../../src/plorangelab/services/users.py) |
 | Credential verification and login | [User login](#user-login) | [`users.py`](../../../src/plorangelab/services/users.py) |
 | Authentication token issuance, expiry, revocation | [Authentication sessions](#authentication-sessions) | [`auth_session_manager.py`](../../../src/plorangelab/services/auth_session_manager.py) |
+| Token bucket admission and cleanup | [Rate limiting](#rate-limiting) | [`rate_limiter.py`](../../../src/plorangelab/services/rate_limiter.py) |
 | Session creation, inactivity, deletion, cleanup | [Sessions and equity jobs](session-and-jobs.md) | [`session_manager.py`](../../../src/plorangelab/services/session_manager.py) |
 | Job submission, status, cancellation, progress notifications | [Sessions and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
 | Adding/removing players, changing the shared board, invoking equity | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
@@ -96,9 +100,9 @@ See [Database infrastructure](../database.md#request-scoped-sessions-and-transac
 4. Raise `InvalidCredentialsError` if the user is missing or verification returns `False`, even when the submitted password matches the dummy hash. Unexpected database or verification errors propagate.
 5. Only after successful verification of an existing account, call `AuthSessionManager.create_session(user.id)` and return the raw token. The router owns cookie creation and translates invalid credentials into HTTP 401.
 
-Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific admission/concurrency limit, authentication rate limiting, and deployment-time hashing benchmarks remain pending before public deployment.
+Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific password admission/concurrency limit and deployment-time hashing benchmarks remain pending before public deployment.
 
-Origin-based CSRF protection is enforced by the [API middleware](../api/README.md#csrf-protection), not the user service.
+Origin-based CSRF protection is enforced by the [API middleware](../api/README.md#csrf-protection), and authentication rate limiting by [API dependencies](../api/README.md#authentication-rate-limiting), not the user service.
 
 ## Authentication sessions
 
@@ -127,6 +131,16 @@ The fixed lifetime (`SESSION_TTL`) is 24 hours from creation, measured using UTC
 Only token digests are retained as registry keys. The raw token is returned to the caller for delivery in the authentication cookie and must be treated as a secret. The registry is intended for use from one asyncio event loop; it has no thread synchronization, database persistence, or cross-process coordination. Application restart invalidates existing tokens. FastAPI creates one manager per lifespan, starts its cleanup task, and cancels and awaits that task at shutdown.
 
 The manager resolves identity from session metadata; it does not re-query the account, associate analysis sessions with users, or enforce resource ownership. See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses.
+
+## Rate limiting
+
+[`RateLimiter`](../../../src/plorangelab/services/rate_limiter.py) implements a transport-independent, in-memory token bucket keyed by string. The caller supplies a positive integer capacity, a finite positive refill rate in tokens per second, and optionally a monotonic clock and finite positive cleanup interval (default 60 seconds).
+
+Each new key starts with a full bucket. `TokenBucket` stores fractional tokens and the last update time. At each `try_acquire(key)` call, the limiter calculates `min(capacity, tokens + elapsed * refill_rate)` using elapsed monotonic time and updates the timestamp. If at least one token is available, it consumes one and returns `(True, 0.0)`. Otherwise it consumes no token and returns `(False, (1 - tokens) / refill_rate)`. Refill is lazy; there is no periodic token-refill task. The returned delay assumes no further consumption by competing callers.
+
+`remove_full_buckets()` deletes entries that would be fully replenished at the current time. A subsequent request for a removed key starts with a full bucket, preserving its admission behavior. `cleanup_loop()` sleeps for the configured interval, performs this cleanup, and repeats until cancelled.
+
+Each limiter is intended for access from a single asyncio event loop. It does not synchronize across threads or processes, persist its state across restarts, or bound its total number of distinct keys. FastAPI owns the three instances and starts and cancels their cleanup tasks during the application lifespan. See [authentication rate limiting](../api/README.md#authentication-rate-limiting) for the actual policies, request keys, and HTTP error translation. The limiter does not itself execute password operations or limit concurrent hashing jobs.
 
 ## Subsystem documents
 
