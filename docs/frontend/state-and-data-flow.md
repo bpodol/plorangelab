@@ -217,6 +217,8 @@ All REST clients call `apiRequest<T>()`, which uses `fetch` and:
 
 Backend registration (`POST /api/users`) is not yet integrated into the frontend and returns an empty HTTP 201 response. When adding the registration client, account for this response rather than attempting to parse it as JSON. The backend validation handler retains `msg` and omits raw `input` and `ctx`, so the documented error-message extraction remains applicable. Backend login (`POST /api/users/login`) returns an empty HTTP 200 with an HttpOnly, Secure session cookie, identity lookup (`GET /api/users/me`) returns the authenticated UUID, and logout (`POST /api/users/logout`) returns an empty HTTP 204 and clears the cookie. These routes are not yet integrated into the frontend. See the [REST API contract](../api/rest.md#users) for authentication response and cookie details.
 
+The backend rejects unsafe requests with missing or untrusted origins using HTTP 403 and `{"detail": "Invalid request origin"}`. The existing string-detail error handling applies. Configure the backend allowlist to match the actual frontend origin and ensure the development/deployment proxy preserves the browser-provided `Origin` header. Browser code does not need to set this header manually. The GET SSE stream is exempt from the origin check; submit and cancel requests are not. See [request origin policy](../api/rest.md#request-origin-policy).
+
 The generic `T` is a **compile-time TypeScript expectation**, not runtime JSON validation. Error presentation belongs to the calling hook or `App`, not the API client.
 
 ## Equity HTTP and SSE flow

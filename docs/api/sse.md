@@ -14,6 +14,8 @@ Create the session and configure its ranges, board, and PLO mode through the [RE
 
 The implementation lives in `src/plorangelab/api/routers/equity_sse.py` and the shared `EquityJob` service. See [backend API architecture](../backend/api/README.md) for locks, worker scheduling, and the notification bridge.
 
+Both POST endpoints require an allowed `Origin` header under the application-wide [request origin policy](rest.md#request-origin-policy). The GET event stream bypasses this check. This does not establish authenticated ownership of the analysis session.
+
 ## Submit a calculation
 
 ```http
@@ -143,6 +145,7 @@ The server does not provide a durable event log or cross-process resume mechanis
 ## Failure and validation boundaries
 
 - A missing or expired session cannot submit or retrieve its job.
+- Submitting or cancelling with a missing or untrusted origin is rejected with HTTP **403** before the job handler executes.
 - Submitting while a job is unfinished is rejected with HTTP **409**.
 - Invalid request data (including bad target values) is rejected through FastAPI/Pydantic or domain validation.
 - An HTTP error **before** a stream is established is distinct from a `failed` job event **inside** an established stream.

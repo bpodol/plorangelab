@@ -29,12 +29,13 @@ This page is the **entry point for investigating the backend codebase**. It maps
 
 ```text
 FastAPI application (api/main.py)
-├── startup: Settings()
+├── startup: Settings() (database URL and allowed origins)
 ├── startup: load_resources() → EngineResources
 │   ├── PLO4/PLO5 starting-hand orderings
 │   └── five-card hand-ranking tables
 ├── startup: database engine and session factory
 ├── startup: AuthSessionManager and periodic cleanup task
+├── HTTP middleware: origin-based CSRF protection
 ├── Users router
 │   ├── registration/login → DbSession → user repository → PostgreSQL
 │   └── login/me/logout → AuthSessionManager (in-memory identity registry)
@@ -116,7 +117,7 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 - **Concurrency versus failure atomicity:** Clone-based range updates avoid publishing partially modified state after a failed operation. Session locks and REST mutation guards coordinate API-mediated access; they are not a general guarantee that every backend object is safe for arbitrary concurrent mutation.
 - **Persistence versus application state:** The `db` package defines persistent user and saved range models. Authentication sessions, analysis sessions, player ranges, filter states, and equity jobs remain process-local and are not persisted to PostgreSQL.
 - **Database infrastructure versus business logic:** The database layer provides ORM models, engine/session factories, and user repositories. The user service owns transactions and password hashing/verification coordination. Range serialization and saved-range operations are not yet implemented.
-- **Authentication versus authorization:** `AuthSessionManager` resolves authenticated identity. Analysis sessions are not yet associated with users, and analysis endpoints do not enforce ownership. Authentication hardening remains pending.
+- **Authentication versus authorization:** `AuthSessionManager` resolves authenticated identity. Analysis sessions are not yet associated with users, and analysis endpoints do not enforce ownership. Origin-based CSRF protection is implemented at the API boundary; authentication rate limiting and bounded password processing remain pending.
 
 ## Where to investigate a problem
 

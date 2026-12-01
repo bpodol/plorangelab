@@ -38,7 +38,7 @@ The `api/` directory contains typed clients for backend communication.
 - `filters.ts` — Filter management requests.
 - `equity.ts` — HTTP equity submission/cancellation, SSE subscription, and event types.
 
-The REST clients handle request and response details rather than maintaining React state.
+The REST clients handle request and response details rather than maintaining React state. The backend requires an allowed browser origin for unsafe requests, including analysis-session creation and equity submission/cancellation. Configure `ALLOWED_ORIGINS` to match the frontend origin (including its scheme and port). See [request origin policy](../api/rest.md#request-origin-policy).
 
 ### State-management hooks
 

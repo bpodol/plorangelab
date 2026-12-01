@@ -96,7 +96,9 @@ See [Database infrastructure](../database.md#request-scoped-sessions-and-transac
 4. Raise `InvalidCredentialsError` if the user is missing or verification returns `False`, even when the submitted password matches the dummy hash. Unexpected database or verification errors propagate.
 5. Only after successful verification of an existing account, call `AuthSessionManager.create_session(user.id)` and return the raw token. The router owns cookie creation and translates invalid credentials into HTTP 401.
 
-Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific admission/concurrency limit, authentication rate limiting, CSRF protection, and deployment-time hashing benchmarks remain pending before public deployment.
+Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific admission/concurrency limit, authentication rate limiting, and deployment-time hashing benchmarks remain pending before public deployment.
+
+Origin-based CSRF protection is enforced by the [API middleware](../api/README.md#csrf-protection), not the user service.
 
 ## Authentication sessions
 

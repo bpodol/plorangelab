@@ -1,3 +1,5 @@
+"""Define immutable application settings loaded at startup."""
+
 from typing import Annotated
 
 from pydantic import Field, field_validator
@@ -9,7 +11,11 @@ from pydantic_settings import (
 
 
 class Settings(BaseSettings):
-    """Application configuration loaded from environment variables."""
+    """Application configuration loaded from environment variables.
+
+    DATABASE_URL must be nonempty. ALLOWED_ORIGINS is a comma-separated
+    allowlist used for exact Origin header matching by CSRF middleware.
+    """
 
     model_config = SettingsConfigDict(frozen=True)
 
@@ -19,6 +25,15 @@ class Settings(BaseSettings):
     @field_validator("allowed_origins", mode="before")
     @classmethod
     def parse_allowed_origins(cls, value: str) -> frozenset[str]:
+        """Normalize a comma-separated origin allowlist.
+
+        Strip whitespace, discard empty entries, and remove duplicates.
+        Reject an empty allowlist, wildcard entries, and the literal
+        "null" origin. Individual origin URL syntax is not validated.
+
+        Raises:
+            ValueError: If the allowlist is empty or contains "*" or "null".
+        """
         origins = frozenset(
             origin.strip() for origin in value.split(",") if origin.strip()
         )

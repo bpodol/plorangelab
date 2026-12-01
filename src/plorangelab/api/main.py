@@ -1,7 +1,8 @@
 """Initialize the FastAPI application and manage shared resources.
 
 Loads equity engine resources, initializes database and session managers,
-registers API routers, and coordinates background tasks and shutdown.
+registers API routers and middleware, and coordinates background tasks
+and shutdown.
 """
 
 import asyncio
@@ -57,7 +58,8 @@ async def lifespan(app: FastAPI):
         Cancel and await the authentication cleanup task.
         Dispose of the database engine.
 
-    Resources are stored on app.state for use by API handlers. Registered
+    Resources are stored on app.state for use by API handlers. The configured
+    origin allowlist is also stored there for CSRF middleware. Registered
     cleanup callbacks also run if startup fails after acquiring resources.
 
     Notes:
