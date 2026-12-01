@@ -12,6 +12,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from plorangelab.db.models import User
 from plorangelab.db.session import create_db_engine
+from plorangelab.services.password_executor import PasswordExecutor
 
 
 def pytest_asyncio_loop_factories() -> dict[
@@ -95,3 +96,13 @@ async def db_user(db_session: AsyncSession) -> User:
     await db_session.flush()
 
     return user
+
+
+@pytest_asyncio.fixture
+async def password_executor() -> AsyncIterator[PasswordExecutor]:
+    """Provide an isolated password executor and always shut it down."""
+    executor = PasswordExecutor()
+    try:
+        yield executor
+    finally:
+        await executor.shutdown()

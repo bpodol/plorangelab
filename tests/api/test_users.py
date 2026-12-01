@@ -12,6 +12,10 @@ from plorangelab.api.routers import users as users_router
 from plorangelab.db import User
 from plorangelab.services import auth_session_manager as auth_session_module
 from plorangelab.services.auth_session_manager import SESSION_TTL, AuthSessionManager
+from plorangelab.services.password_executor import (
+    PasswordExecutor,
+    PasswordExecutorFullError,
+)
 from plorangelab.services.users import (
     InvalidCredentialsError,
     UsernameAlreadyExistsError,
@@ -60,11 +64,15 @@ def test_register_user_returns_empty_created_response(
 
     register_user_mock.assert_awaited_once()
 
-    session, actual_username, actual_password = register_user_mock.call_args.args
+    (session, actual_username, actual_password, executor) = (
+        register_user_mock.await_args.args
+    )
 
     assert isinstance(session, AsyncSession)
     assert actual_username == username
     assert actual_password == password
+    assert isinstance(executor, PasswordExecutor)
+    assert executor is client.app.state.password_executor
 
 
 def test_register_user_returns_conflict_for_existing_username(
@@ -345,12 +353,16 @@ def test_login_returns_empty_response_with_secure_session_cookie(
     assert response.content == b""
 
     login_mock.assert_awaited_once()
-    session, manager, actual_username, actual_password = login_mock.await_args.args
+    (session, manager, actual_username, actual_password, executor) = (
+        login_mock.await_args.args
+    )
     assert isinstance(session, AsyncSession)
     assert isinstance(manager, AuthSessionManager)
     assert manager is client.app.state.auth_manager
     assert actual_username == username
     assert actual_password == password
+    assert isinstance(executor, PasswordExecutor)
+    assert executor is client.app.state.password_executor
 
     cookie_headers = response.headers.get_list("set-cookie")
     assert len(cookie_headers) == 1
@@ -544,6 +556,7 @@ def _login_as(client: TestClient, login_mock: AsyncMock, user_id: UUID) -> str:
         manager: AuthSessionManager,
         username: str,
         password: str,
+        password_executor: PasswordExecutor,
     ) -> str:
         return manager.create_session(user_id)
 
@@ -719,3 +732,39 @@ def test_logout_is_idempotent(client: TestClient, login_mock: AsyncMock) -> None
 
     for response in (first, second, third):
         _assert_logout_response(response)
+
+
+def test_register_user_returns_service_unavailable_when_executor_is_full(
+    client: TestClient,
+    register_user_mock: AsyncMock,
+) -> None:
+    register_user_mock.side_effect = PasswordExecutorFullError()
+    response = client.post(
+        "/api/users",
+        json={"username": "valid_user", "password": "example_password"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Authentication service temporarily unavailable",
+    }
+    assert "set-cookie" not in response.headers
+    register_user_mock.assert_awaited_once()
+
+
+def test_login_returns_service_unavailable_without_cookie_when_executor_is_full(
+    client: TestClient,
+    login_mock: AsyncMock,
+) -> None:
+    login_mock.side_effect = PasswordExecutorFullError()
+    response = client.post(
+        "/api/users/login",
+        json={"username": "valid_user", "password": "example_password"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Authentication service temporarily unavailable",
+    }
+    assert "set-cookie" not in response.headers
+    login_mock.assert_awaited_once()

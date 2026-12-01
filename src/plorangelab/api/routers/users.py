@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 
 from plorangelab.services.auth_session_manager import SESSION_TTL
+from plorangelab.services.password_executor import PasswordExecutorFullError
 from plorangelab.services.users import (
     InvalidCredentialsError,
     UsernameAlreadyExistsError,
@@ -16,6 +17,7 @@ from ..dependencies import (
     AuthenticatedUserId,
     AuthManager,
     DbSession,
+    PasswordExecutorDep,
     enforce_login_rate_limit,
     enforce_registration_rate_limit,
 )
@@ -33,22 +35,36 @@ router = APIRouter(
     response_class=Response,
     dependencies=[Depends(enforce_registration_rate_limit)],
 )
-async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Response:
+async def create_user(
+    db_session: DbSession,
+    request: RegisterUserRequest,
+    password_executor: PasswordExecutorDep,
+) -> Response:
     """Register a user and return HTTP 201 with an empty body.
 
-    Returns HTTP 409 if the username is already registered or HTTP 429
-    if the per-IP registration limit is exceeded. Registration does not
-    create an authentication session.
+    Returns HTTP 409 if the username is already registered, HTTP 429 with
+    Retry-After if the per-IP registration limit is exceeded, or HTTP 503
+    if the shared password executor is full. Registration does not create
+    an authentication session.
     """
 
     try:
         await register_user(
-            db_session, request.username, request.password.get_secret_value()
+            db_session,
+            request.username,
+            request.password.get_secret_value(),
+            password_executor,
         )
     except UsernameAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Username already exists",
+        ) from exc
+
+    except PasswordExecutorFullError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service temporarily unavailable",
         ) from exc
 
     return Response(status_code=status.HTTP_201_CREATED)
@@ -64,13 +80,15 @@ async def login_user(
     db_session: DbSession,
     auth_manager: AuthManager,
     request: LoginRequest,
+    password_executor: PasswordExecutorDep,
 ) -> Response:
     """Authenticate a user and issue a session cookie.
 
     Success returns HTTP 200 with an empty body and a Secure, HttpOnly,
     SameSite=Lax cookie. Invalid credentials return HTTP 401.
     Exceeding either the IP or normalized username rate limit returns
-    HTTP 429 with a Retry-After header.
+    HTTP 429 with a Retry-After header. A full password executor returns
+    HTTP 503 without issuing a session cookie.
     """
 
     try:
@@ -79,11 +97,18 @@ async def login_user(
             auth_manager,
             request.username,
             request.password.get_secret_value(),
+            password_executor,
         )
     except InvalidCredentialsError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
+        ) from exc
+
+    except PasswordExecutorFullError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service temporarily unavailable",
         ) from exc
 
     response = Response(status_code=status.HTTP_200_OK)
