@@ -18,6 +18,7 @@ from fastapi import Cookie, Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.password_executor import PasswordExecutor
 from plorangelab.services.rate_limiter import RateLimiter
 from plorangelab.services.session_manager import Session, SessionManager
 
@@ -274,3 +275,10 @@ async def enforce_login_rate_limit(
         http_request.app.state.login_username_limiter,
         request.username.lower(),
     )
+
+
+def get_password_executor(request: Request) -> PasswordExecutor:
+    return request.app.state.password_executor
+
+
+PasswordExecutorDep = Annotated[PasswordExecutor, Depends(get_password_executor)]

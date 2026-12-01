@@ -16,6 +16,7 @@ from plorangelab.bootstrap import load_resources
 from plorangelab.config import Settings
 from plorangelab.db import create_db_engine, create_session_factory
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.password_executor import PasswordExecutor
 from plorangelab.services.rate_limiter import RateLimiter
 from plorangelab.services.session_manager import SessionManager
 
@@ -106,6 +107,9 @@ async def lifespan(app: FastAPI):
             cleanup_task = asyncio.create_task(limiter.cleanup_loop())
             stack.push_async_callback(cancel_task, cleanup_task)
 
+        password_executor = PasswordExecutor()
+        stack.push_async_callback(password_executor.shutdown)
+
         executor = ThreadPoolExecutor(max_workers=2)
         stack.push_async_callback(
             asyncio.to_thread,
@@ -125,6 +129,7 @@ async def lifespan(app: FastAPI):
         app.state.registration_limiter = registration_limiter
         app.state.login_ip_limiter = login_ip_limiter
         app.state.login_username_limiter = login_username_limiter
+        app.state.password_executor = password_executor
 
         yield
 

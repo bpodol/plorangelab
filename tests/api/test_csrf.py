@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plorangelab.api.middleware import csrf_protection
 from plorangelab.api.routers import users as users_router
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.password_executor import PasswordExecutor
 
 
 @pytest.fixture
@@ -159,6 +160,7 @@ def test_application_csrf_rejection_preserves_authenticated_session(
         manager: AuthSessionManager,
         username: str,
         password: str,
+        password_executor: PasswordExecutor,
     ) -> str:
         return manager.create_session(user_id)
 

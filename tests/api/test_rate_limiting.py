@@ -162,7 +162,7 @@ def test_rate_limits_do_not_block_me_or_logout(
 ) -> None:
     user_id = uuid4()
 
-    async def create_session(session, manager, username, password):
+    async def create_session(session, manager, username, password, password_executor):
         return manager.create_session(user_id)
 
     login_mock.side_effect = create_session
