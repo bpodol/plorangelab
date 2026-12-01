@@ -221,6 +221,8 @@ The backend rejects unsafe requests with missing or untrusted origins using HTTP
 
 Registration and login can also return HTTP 429 with `{"detail": "Too many requests"}` and a `Retry-After` header in whole seconds. The existing string-detail handling extracts the error message but does not expose the retry delay or implement a retry policy. When integrating authentication, preserve the retry information and avoid immediate automatic retries; multiple login buckets can independently reject an attempt. See the [authentication rate-limit contract](../api/rest.md#authentication-rate-limits).
 
+Registration and login may also return HTTP 503 with `{"detail": "Authentication service temporarily unavailable"}` when the shared password executor is full. This is server overload, not invalid credentials or an individual rate limit. No `Retry-After` header is provided for this rejection. Future authentication UI should surface a temporary availability error and avoid immediate automatic retries. See [password-processing capacity](../api/rest.md#password-processing-capacity).
+
 The generic `T` is a **compile-time TypeScript expectation**, not runtime JSON validation. Error presentation belongs to the calling hook or `App`, not the API client.
 
 ## Equity HTTP and SSE flow

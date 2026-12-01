@@ -2,7 +2,7 @@
 
 ## Start here
 
-The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, **user registration and authentication**, and **rate limiting**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
+The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, **user registration and authentication**, **rate limiting**, and **bounded password processing**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
 
 This page is a **navigation map**: use it to find which component owns a behavior, then follow the subsystem document or source file for details.
 
@@ -28,23 +28,26 @@ EquityJob worker --calls--> RangeManager.calculate_equity()
                               `--> equity engine
 
 register_user() (users.py)
-|-- security/passwords.py (password hashing)
+|-- PasswordExecutor -> security/passwords.py (password hashing)
 `-- db/repositories/users.py (user insertion)
     `-- PostgreSQL
 
 login() (users.py)
 |-- db/repositories/users.py (user lookup)
-|-- security/passwords.py (password verification)
+|-- PasswordExecutor -> security/passwords.py (password verification)
 `-- AuthSessionManager (auth_session_manager.py)
     `-- in-memory authentication sessions
 
 RateLimiter (rate_limiter.py)
 `-- per-key TokenBucket state
+
+PasswordExecutor (password_executor.py)
+`-- dedicated ThreadPoolExecutor + outstanding-job accounting
 ```
 
 Each session owns a `RangeManager`. The session may also reference a job created with `start_equity_job()`. The application caller attaches and coordinates that job; it is **not automatically registered by the job factory**.
 
-The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is not owned by the service layer.
+The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is not owned by the service layer. `PasswordExecutor` owns a separate internal thread pool; the application owns its lifecycle.
 
 ## Find the right component
 
@@ -53,6 +56,7 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 | User registration, username normalization, duplicate detection | [User registration](#user-registration) | [`users.py`](../../../src/plorangelab/services/users.py) |
 | Credential verification and login | [User login](#user-login) | [`users.py`](../../../src/plorangelab/services/users.py) |
 | Authentication token issuance, expiry, revocation | [Authentication sessions](#authentication-sessions) | [`auth_session_manager.py`](../../../src/plorangelab/services/auth_session_manager.py) |
+| Password job admission, cancellation and shutdown | [Bounded password processing](#bounded-password-processing) | [`password_executor.py`](../../../src/plorangelab/services/password_executor.py) |
 | Token bucket admission and cleanup | [Rate limiting](#rate-limiting) | [`rate_limiter.py`](../../../src/plorangelab/services/rate_limiter.py) |
 | Session creation, inactivity, deletion, cleanup | [Sessions and equity jobs](session-and-jobs.md) | [`session_manager.py`](../../../src/plorangelab/services/session_manager.py) |
 | Job submission, status, cancellation, progress notifications | [Sessions and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
@@ -75,9 +79,9 @@ The sequence describes the **service-level flow**. Session-job association, API 
 
 ## User registration
 
-`services/users.py` coordinates account creation independently of HTTP. The caller supplies a validated username, plaintext password, and an `AsyncSession` without an active transaction.
+`services/users.py` coordinates account creation independently of HTTP. The caller supplies a validated username, plaintext password, an `AsyncSession` without an active transaction, and the shared `PasswordExecutor`.
 
-1. Hash the password using `await asyncio.to_thread(hash_password, password)` before opening the session transaction. This uses the event loop's default executor, not the dedicated two-worker equity executor.
+1. Hash the password using `await password_executor.submit(hash_password, password)` before opening the session transaction. If admission fails, `PasswordExecutorFullError` propagates without creating a user.
 2. Convert the username to lowercase, enter `async with session.begin()`, and call the user repository's `create_user()` with the encoded hash. The repository adds and flushes the ORM object.
 3. Exit the transaction context, committing on success, and return the persisted `User`. If an exception occurs inside the context, the transaction is rolled back.
 4. Outside the transaction context, translate a SQLAlchemy `IntegrityError` only when its original Psycopg exception is `UniqueViolation` for `uq_users_username`. Raise `UsernameAlreadyExistsError` with the original exception as its cause. Other failures propagate.
@@ -92,15 +96,15 @@ See [Database infrastructure](../database.md#request-scoped-sessions-and-transac
 
 ## User login
 
-`login()` in `services/users.py` authenticates credentials and returns a new opaque authentication token. Like registration, it expects an `AsyncSession` without an active transaction. The configured session factory uses `expire_on_commit=False`, allowing the service to read the loaded user attributes after the lookup transaction ends.
+`login()` in `services/users.py` authenticates credentials and returns a new opaque authentication token. Like registration, it expects an `AsyncSession` without an active transaction and the shared `PasswordExecutor`. The configured session factory uses `expire_on_commit=False`, allowing the service to read the loaded user attributes after the lookup transaction ends.
 
 1. Normalize the username to lowercase and retrieve the user through `get_user_by_username()` inside `async with session.begin()`.
 2. After the transaction has ended, select the stored password hash if the user exists, or `DUMMY_PASSWORD_HASH` otherwise. The dummy hash is generated once at module import with the same hasher.
-3. Verify the original password using `await asyncio.to_thread(verify_password, password, password_hash)`. No database transaction is held during password verification. Performing a hash verification for unknown usernames reduces credential-lookup timing differences; it does not guarantee identical response times.
+3. Verify the original password using `await password_executor.submit(verify_password, password, password_hash)`. No database transaction is held during password verification. Performing a hash verification for unknown usernames reduces credential-lookup timing differences; it does not guarantee identical response times.
 4. Raise `InvalidCredentialsError` if the user is missing or verification returns `False`, even when the submitted password matches the dummy hash. Unexpected database or verification errors propagate.
 5. Only after successful verification of an existing account, call `AuthSessionManager.create_session(user.id)` and return the raw token. The router owns cookie creation and translates invalid credentials into HTTP 401.
 
-Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific password admission/concurrency limit and deployment-time hashing benchmarks remain pending before public deployment.
+Both request-path hashing and verification use the [bounded password executor](#bounded-password-processing), not the default or equity executor. If verification admission fails, `PasswordExecutorFullError` propagates without creating an authentication session. The router maps overload to HTTP 503.
 
 Origin-based CSRF protection is enforced by the [API middleware](../api/README.md#csrf-protection), and authentication rate limiting by [API dependencies](../api/README.md#authentication-rate-limiting), not the user service.
 
@@ -141,6 +145,32 @@ Each new key starts with a full bucket. `TokenBucket` stores fractional tokens a
 `remove_full_buckets()` deletes entries that would be fully replenished at the current time. A subsequent request for a removed key starts with a full bucket, preserving its admission behavior. `cleanup_loop()` sleeps for the configured interval, performs this cleanup, and repeats until cancelled.
 
 Each limiter is intended for access from a single asyncio event loop. It does not synchronize across threads or processes, persist its state across restarts, or bound its total number of distinct keys. FastAPI owns the three instances and starts and cancels their cleanup tasks during the application lifespan. See [authentication rate limiting](../api/README.md#authentication-rate-limiting) for the actual policies, request keys, and HTTP error translation. The limiter does not itself execute password operations or limit concurrent hashing jobs.
+
+## Bounded password processing
+
+[`PasswordExecutor`](../../../src/plorangelab/services/password_executor.py) owns a dedicated `ThreadPoolExecutor` for synchronous password jobs. FastAPI creates one instance per lifespan and shares it between registration and login.
+
+| Parameter | Default | Meaning |
+| --- | ---: | --- |
+| `max_workers` | 2 | Maximum concurrent worker threads executing jobs. |
+| `max_pending` | 12 | Maximum outstanding jobs, including running and queued operations. |
+
+`max_workers` must be at least one and `max_pending` must be at least `max_workers`. These defaults are defined in code, not environment settings. The worker limit does not cap threads created internally by the hashing library.
+
+### Submission and accounting
+
+1. `submit()` rejects a closed executor with `RuntimeError` and a full executor with `PasswordExecutorFullError`. It reserves a slot before submitting the callable with its arguments through `loop.run_in_executor()`. A submission failure restores the slot and propagates.
+2. The returned `asyncio.Future` represents the worker result. If it is already done, completion accounting runs immediately; otherwise `add_done_callback()` schedules accounting on the owning event loop.
+3. `await asyncio.shield(future)` awaits the result without propagating caller cancellation into the underlying future. A cancelled caller still receives `CancelledError`, but its running or queued job remains admitted until completion or cancellation by executor shutdown.
+4. `_on_done()` retrieves any exception from a non-cancelled future, including failures of abandoned jobs, and releases the slot. Worker results and exceptions still reach callers that continue awaiting them.
+
+Admission and accounting execute on a single asyncio event loop, without thread locks; worker code runs outside that loop. Capacity is released by completion accounting, which can run after the underlying job finishes. This prevents cancellation of a request from freeing a slot while work is still outstanding. The executor does not support cross-thread or cross-process access to its admission state.
+
+### Shutdown and limits
+
+`shutdown()` marks the executor closed, then offloads `ThreadPoolExecutor.shutdown(wait=True, cancel_futures=True)` to avoid blocking the event loop. Queued jobs are cancelled when possible, while running jobs finish. Successful shutdown waits for worker termination, not explicitly for every scheduled completion callback; the instance is not reused afterward.
+
+These are process-local limits on request-path password jobs, not on database requests, overall application load, or the total native threads and memory used by Argon2. The dummy hash is generated separately at module import. Benchmark password cost, worker count, and admission capacity against deployment resources before public deployment. Rate limiting remains a separate per-key admission mechanism.
 
 ## Subsystem documents
 

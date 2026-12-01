@@ -82,6 +82,18 @@ Content-Type: application/json
 
 Origin rejection occurs before rate limiting. Registration's IP dependency can run even for a request that fails field validation; login's rate-limit dependency requires a valid `LoginRequest`. Do not assume all invalid requests are free of rate-limit accounting. Identity lookup and logout are not subject to these limits. See [authentication rate limiting](../backend/api/README.md#authentication-rate-limiting) for policy details and limitations.
 
+### Password-processing capacity
+
+Registration and login share a process-local password executor, with two worker threads and at most twelve outstanding operations (running and queued combined). After applicable rate limits and request validation, a submission that cannot obtain a slot is rejected immediately rather than waiting for capacity. Login performs its database lookup before submitting verification.
+
+**503 response:** password-processing capacity is exhausted. Registration does not create an account and login does not create an authentication session or issue a new cookie.
+
+```json
+{"detail": "Authentication service temporarily unavailable"}
+```
+
+Unlike HTTP 429, this response describes shared server capacity rather than a per-key request limit. No `Retry-After` header is supplied for this rejection. Previously consumed rate-limit tokens are not refunded. Identity lookup and logout do not submit password operations. See [bounded password processing](../backend/services/README.md#bounded-password-processing) for the executor lifecycle.
+
 ### Register user
 
 `POST /api/users`
@@ -108,7 +120,7 @@ Origin rejection occurs before rate limiting. Registration's IP dependency can r
 
 **422 response:** invalid or missing credentials, or malformed JSON. See [Error responses and validation](#error-responses-and-validation). Neither the submitted password nor its hash is part of the success or conflict response.
 
-No authentication is required for this endpoint. HTTP 400 and 429 may also be returned by the [rate-limit dependency](#authentication-rate-limits).
+No authentication is required for this endpoint. HTTP 400 and 429 may also be returned by the [rate-limit dependency](#authentication-rate-limits), and HTTP 503 if [password-processing capacity](#password-processing-capacity) is exhausted.
 
 ### Login
 
@@ -135,7 +147,7 @@ The token is an opaque bearer credential, not a JWT. The browser stores and send
 {"detail": "Invalid username or password"}
 ```
 
-**422 response:** invalid or missing request fields, or malformed JSON, using the same sanitized validation format as registration. HTTP 400 and 429 may also be returned by the [rate-limit dependencies](#authentication-rate-limits).
+**422 response:** invalid or missing request fields, or malformed JSON, using the same sanitized validation format as registration. HTTP 400 and 429 may also be returned by the [rate-limit dependencies](#authentication-rate-limits), and HTTP 503 if [password-processing capacity](#password-processing-capacity) is exhausted.
 
 ### Get current user
 
@@ -166,7 +178,7 @@ No request body. If a `session_token` cookie is present, the server revokes the 
 
 ### Authentication scope
 
-Authentication sessions expire 24 hours after creation and are lost on application restart. The authentication dependency currently protects `/api/users/me` only. Analysis-session and equity endpoints do not enforce user authentication or ownership. Origin-based CSRF protection and authentication rate limiting are implemented; bounded password processing is not yet implemented. Do not expose it publicly before authentication hardening and appropriate access controls are in place.
+Authentication sessions expire 24 hours after creation and are lost on application restart. The authentication dependency currently protects `/api/users/me` only. Analysis-session and equity endpoints do not enforce user authentication or ownership. Origin-based CSRF protection, authentication rate limiting, and bounded password processing are implemented. Do not expose the application publicly before appropriate access controls and deployment safeguards are in place.
 
 See [Authentication sessions](../backend/services/README.md#authentication-sessions) for service-level lifetime and storage rules.
 
@@ -546,6 +558,7 @@ For status values, result fields, terminal behavior, reconnection, heartbeats, a
 | **409** | A mutation or second calculation is attempted while an equity calculation is unfinished, a different PLO mode is requested while player ranges exist, or the normalized username is already registered. |
 | **422** | Invalid request field/path value or invalid domain operation, such as a bad board, range, filter expression, group path, or missing mutation target. |
 | **429** | Registration or login rate limit exceeded; includes `Retry-After` in seconds. |
+| **503** | Shared password-processing capacity exhausted during registration or login. |
 
 The API has **two 422 response styles**:
 

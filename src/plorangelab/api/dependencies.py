@@ -1,8 +1,8 @@
 """Provide FastAPI dependencies and session access guards.
 
 Resolves analysis sessions and authenticated user identities, supplies
-request-scoped database sessions, validates player slot indices, and
-enforces authentication rate limits.
+request-scoped database sessions and the shared password executor,
+validates player slot indices, and enforces authentication rate limits.
 
 Mutation guards prevent changes to analysis session state while an
 equity calculation is pending or running.
@@ -278,6 +278,8 @@ async def enforce_login_rate_limit(
 
 
 def get_password_executor(request: Request) -> PasswordExecutor:
+    """Retrieve the shared executor for password hashing and verification."""
+
     return request.app.state.password_executor
 
 

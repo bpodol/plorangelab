@@ -162,8 +162,8 @@ A SQLAlchemy session is unrelated to an application analysis session or an authe
 ### Request-scoped sessions and transaction ownership
 
 - `api/dependencies.py`: `get_db_session()` creates an `AsyncSession` from the application session factory, yields it through `DbSession`, and closes it when the request dependency exits. It does not automatically commit.
-- `services/users.py`: `register_user()` owns the transaction using `async with session.begin()`. It expects a session without an active transaction, hashes the password before starting the transaction, and returns only after successful transaction completion. Exceptions inside the transaction cause rollback; the service translates the username uniqueness violation after leaving the transaction context.
-- `services/users.py`: `login()` owns a lookup transaction using `async with session.begin()` and expects a session without an active transaction. It reads the user by normalized username, ends the transaction, then verifies the password and creates an authentication session on success. Accessing the loaded user attributes after the transaction relies on `expire_on_commit=False`.
+- `services/users.py`: `register_user()` owns the transaction using `async with session.begin()`. It expects a session without an active transaction, hashes the password through the shared bounded executor before starting the transaction, and returns only after successful transaction completion. Exceptions inside the transaction cause rollback; the service translates the username uniqueness violation after leaving the transaction context.
+- `services/users.py`: `login()` owns a lookup transaction using `async with session.begin()` and expects a session without an active transaction. It reads the user by normalized username, ends the transaction, then verifies the password through the shared bounded executor and creates an authentication session on success. Accessing the loaded user attributes after the transaction relies on `expire_on_commit=False`.
 - `db/repositories/users.py`: repository functions execute queries and flush writes without committing or rolling back the caller's transaction.
 
 ### User repository
@@ -173,6 +173,8 @@ A SQLAlchemy session is unrelated to an application analysis session or an authe
 | `get_user_by_id(session, user_id)` | Retrieve a user by UUID or return `None`. |
 | `get_user_by_username(session, username)` | Retrieve a user by the supplied username or return `None`; does not normalize the input. |
 | `create_user(session, username, password_hash)` | Add and flush a user, then return the ORM object; does not commit. |
+
+Password executor saturation propagates before registration opens a transaction or after login closes its lookup transaction. It creates neither a new account nor an authentication session. See [bounded password processing](services/README.md#bounded-password-processing).
 
 Repositories accept already-prepared data and propagate database errors. For registration and login behavior, see the [services overview](services/README.md#user-registration).
 

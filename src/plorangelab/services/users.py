@@ -35,8 +35,9 @@ async def register_user(
 ) -> User:
     """Register a user with a lowercase username and a hashed password.
 
-    Hashes the password off the event loop before opening the database
-    transaction. The supplied session must not have an active transaction.
+    Hashes the password through the shared bounded executor before opening
+    the database transaction. The supplied session must not have an active
+    transaction.
 
     Returns:
         The persisted user after a successful commit.
@@ -45,6 +46,8 @@ async def register_user(
         UsernameAlreadyExistsError: If the username uniqueness constraint
             is violated.
         IntegrityError: If another database integrity constraint is violated.
+        PasswordExecutorFullError: If password processing capacity is exhausted.
+            No database transaction is opened.
     """
 
     password_hash = await password_executor.submit(hash_password, password)
@@ -76,8 +79,9 @@ async def login(
     """Verify credentials and create an authentication session.
 
     Looks up the lowercase username in a database transaction and verifies
-    the password off the event loop after the transaction ends. A dummy
-    hash is used for unknown usernames to reduce timing differences.
+    the password through the shared bounded executor after the transaction
+    ends. A dummy hash is used for unknown usernames to reduce timing
+    differences.
 
     The supplied session must not have an active transaction and must retain
     loaded user attributes after commit (expire_on_commit=False).
@@ -87,7 +91,9 @@ async def login(
 
     Raises:
         InvalidCredentialsError: If the user does not exist or the password
-            does not match. No authentication session is created in this case.
+            does not match. No authentication session is created.
+        PasswordExecutorFullError: If password processing capacity is exhausted.
+            No authentication session is created.
     """
 
     username = username.lower()
