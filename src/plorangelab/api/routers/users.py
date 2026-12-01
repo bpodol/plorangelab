@@ -1,3 +1,5 @@
+"""Expose user registration, cookie-based authentication, and logout routes."""
+
 from typing import Annotated
 
 from fastapi import APIRouter, Cookie, HTTPException, Response, status
@@ -21,6 +23,12 @@ router = APIRouter(
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_class=Response)
 async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Response:
+    """Register a user and return HTTP 201 with an empty body.
+
+    Returns HTTP 409 if the username is already registered. Registration
+    does not create an authentication session.
+    """
+
     try:
         await register_user(
             db_session, request.username, request.password.get_secret_value()
@@ -40,6 +48,12 @@ async def login_user(
     auth_manager: AuthManager,
     request: LoginRequest,
 ) -> Response:
+    """Authenticate a user and issue a session cookie.
+
+    Success returns HTTP 200 with an empty body and a Secure, HttpOnly,
+    SameSite=Lax cookie. Invalid credentials return HTTP 401.
+    """
+
     try:
         token = await login(
             db_session,
@@ -72,6 +86,11 @@ async def login_user(
 async def get_current_user(
     user_id: AuthenticatedUserId,
 ) -> CurrentUserResponse:
+    """Return the authenticated user's ID.
+
+    Missing, invalid, or expired authentication sessions return HTTP 401.
+    """
+
     return CurrentUserResponse(user_id=user_id)
 
 
@@ -80,6 +99,12 @@ async def logout_user(
     auth_manager: AuthManager,
     session_token: Annotated[str | None, Cookie()] = None,
 ) -> Response:
+    """Revoke the presented session token and delete its cookie.
+
+    Returns HTTP 204 even if the cookie is missing or the token is unknown.
+    Other authentication sessions are not revoked.
+    """
+
     if session_token is not None:
         auth_manager.revoke_session(session_token)
 

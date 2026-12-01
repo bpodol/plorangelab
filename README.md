@@ -6,7 +6,7 @@
 
 PLO RangeLab is a full-stack application built around a custom Python equity engine. It supports weighted hand ranges, multiway equity calculations, and range filtering.
 
-**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration are implemented. User authentication, saved range persistence, and further UI improvements are in progress.
+**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented. Authentication hardening, analysis-session ownership, saved range persistence, and further UI improvements are in progress.
 
 ## Features
 
@@ -19,6 +19,7 @@ PLO RangeLab is a full-stack application built around a custom Python equity eng
 - **HTTP + Server-Sent Events (SSE)** for equity-job submission, streamed progress/results, and cancellation.
 - **Session-based REST API** for managing player ranges and boards, returning current-street filter snapshots when ranges are added or replaced.
 - **User registration** with lowercase username normalization, Argon2id password hashing, and duplicate-username detection.
+- **Backend authentication** with login, logout, current-user lookup, secure session cookies, and expiring in-memory authentication sessions.
 
 ## Tech Stack
 
@@ -37,14 +38,16 @@ PLO RangeLab is a full-stack application built around a custom Python equity eng
 The application separates its components into:
 
 - **Equity Engine:** Numba-compiled hand evaluation, exact enumeration, and Monte Carlo simulation.
-- **Services:** User registration, session management, shared street states, automatic filter initialization, player-specific range filtering, and equity job execution.
-- **API:** FastAPI HTTP endpoints for job submission/cancellation and SSE for equity updates, alongside REST routes for user registration and session/range/filter management.
+- **Services:** User registration and authentication, session management, shared street states, automatic filter initialization, player-specific range filtering, and equity job execution.
+- **API:** FastAPI HTTP endpoints for job submission/cancellation and SSE for equity updates, alongside REST routes for user registration, authentication, and session/range/filter management.
 - **Database Infrastructure:** PostgreSQL schema, asynchronous SQLAlchemy engine and session factories, and Alembic-managed migrations.
 - **Frontend:** React interface for interacting with the backend.
 
 Equity calculations execute in dedicated worker threads to avoid blocking the API.
 
-FastAPI initializes the asynchronous database engine and session factory at startup. User registration persists accounts to PostgreSQL; connections are opened lazily when needed. Application analysis sessions, player ranges, filter states, and equity jobs remain in memory.
+FastAPI initializes the asynchronous database engine and session factory at startup. Registration persists accounts to PostgreSQL, and login retrieves them for password verification; connections are opened lazily when needed. Authentication sessions are held in a separate process-local registry with a fixed 24-hour lifetime. Analysis sessions, player ranges, filter states, and equity jobs also remain in memory.
+
+Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. CSRF protection, authentication rate limiting, and bounded password processing are pending; do not expose this intermediate implementation publicly.
 
 ## Documentation
 
@@ -52,6 +55,7 @@ Technical documentation is organized by subsystem:
 
 - [Backend Architecture](docs/backend/README.md) — Backend components,
   responsibilities, and execution flows.
+- [Authentication Sessions](docs/backend/services/README.md#authentication-sessions) — Token storage, expiration, revocation, and lifecycle.
 - [Database Infrastructure](docs/backend/database.md) — Database schema, asynchronous connectivity, migrations, development setup, and integration testing.
 - [Frontend Architecture](docs/frontend/README.md) — React application
   structure, component responsibilities, and workflows.
@@ -99,7 +103,9 @@ Start the FastAPI development server:
 uv run --env-file .env uvicorn plorangelab.api.main:app --reload
 ```
 
-`DATABASE_URL` is required at startup. Engine initialization does not check database connectivity; registration requires a reachable, migrated PostgreSQL database. If the environment is already configured, `--env-file .env` is unnecessary.
+`DATABASE_URL` is required at startup. Engine initialization does not check database connectivity; registration and login require a reachable, migrated PostgreSQL database. If the environment is already configured, `--env-file .env` is unnecessary.
+
+For authentication testing, use HTTPS (or the HTTPS TestClient setup used by the API tests) because the session cookie has the `Secure` attribute. The HTTP development command above does not configure TLS. See the [REST API authentication contract](docs/api/rest.md#users) for cookie behavior.
 
 For detailed configuration, migration commands, and storage behavior, see [Database Infrastructure](docs/backend/database.md).
 
@@ -178,7 +184,8 @@ npm run build
 
 ## Roadmap
 
-- Implement user login, logout, and authentication.
+- Add origin-based CSRF protection, authentication rate limiting, and bounded password processing.
+- Integrate registration, login, logout, and authentication state into the frontend.
 - Associate application sessions with authenticated users.
 - Implement range serialization and saved range persistence.
 - Add straight draw automatic filter generation.

@@ -2,7 +2,7 @@
 
 ## Overview
 
-The REST API manages **user registration, sessions, community boards, player ranges, and filter trees**. Equity jobs are submitted and cancelled through HTTP endpoints; progress and results are delivered through [Server-Sent Events (SSE)](sse.md).
+The REST API manages **user registration, authentication, analysis sessions, community boards, player ranges, and filter trees**. Equity jobs are submitted and cancelled through HTTP endpoints; progress and results are delivered through [Server-Sent Events (SSE)](sse.md).
 
 This document describes routes implemented by `src/plorangelab/api/routers/sessions.py`, `players.py`, `filters.py`, `users.py`, and the equity HTTP routes in `equity_sse.py`, with schemas from `src/plorangelab/api/schemas.py`. It is a client-facing contract; see [backend API architecture](../backend/api/README.md) for synchronization and implementation details.
 
@@ -13,6 +13,9 @@ Paths below are relative to the API host. Bodies and responses use JSON except w
 | Method | Path | Success | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/api/users` | 201 (empty) | Register a user. |
+| `POST` | `/api/users/login` | 200 (empty) | Authenticate and issue a session cookie. |
+| `GET` | `/api/users/me` | 200 | Return the authenticated user ID. |
+| `POST` | `/api/users/logout` | 204 (empty) | Revoke the current authentication session and clear its cookie. |
 | `POST` | `/api/sessions` | 201 | Create an empty session. |
 | `POST` | `/api/sessions/{session_id}/equity` | 202 | Submit an equity calculation; returns a job ID. |
 | `POST` | `/api/sessions/{session_id}/equity/{job_id}/cancel` | 202 | Request cooperative job cancellation. |
@@ -59,7 +62,67 @@ The `/filters/{name}` and `/groups/{name}` aliases share handlers; the service i
 
 **422 response:** invalid or missing credentials, or malformed JSON. See [Error responses and validation](#error-responses-and-validation). Neither the submitted password nor its hash is part of the success or conflict response.
 
-No authentication is required for this endpoint; login and authenticated analysis-session ownership are not implemented.
+No authentication is required for this endpoint.
+
+### Login
+
+`POST /api/users/login`
+
+**Request** (`LoginRequest`): the same JSON fields as registration. The username has the same format and is looked up in lowercase. The password must contain 1–128 characters; unlike registration, login does not impose an eight-character minimum. The original password is verified without stripping whitespace or changing case.
+
+**200 response:** empty body, with a `Set-Cookie` header for `session_token`.
+
+| Cookie attribute | Value |
+| --- | --- |
+| `HttpOnly` | Enabled; browser JavaScript cannot read the cookie. |
+| `Secure` | Enabled; use HTTPS for normal client integration. |
+| `SameSite` | `lax` |
+| `Max-Age` | `86400` seconds (24 hours). |
+| `Path` | `/` |
+| `Domain` | Not set (host-only cookie). |
+
+The token is an opaque bearer credential, not a JWT. The browser stores and sends it according to cookie rules; it is not returned in the response body. Do not copy it into JavaScript-managed storage. Each successful login creates an independent authentication session.
+
+**401 response:** unknown username or incorrect password, with the same response for either case and no new session cookie:
+
+```json
+{"detail": "Invalid username or password"}
+```
+
+**422 response:** invalid or missing request fields, or malformed JSON, using the same sanitized validation format as registration.
+
+### Get current user
+
+`GET /api/users/me`
+
+No request body. Requires a valid `session_token` cookie.
+
+**200 response** (`CurrentUserResponse`; illustrative UUID):
+
+```json
+{"user_id": "a1b2c3d4-1234-4567-89ab-0123456789ab"}
+```
+
+**401 responses:**
+
+- Missing cookie: `{"detail": "Authentication required"}`.
+- Unknown, expired, or revoked token: `{"detail": "Invalid or expired authentication session"}`.
+
+The lookup does not query PostgreSQL or extend the authentication session lifetime.
+
+### Logout
+
+`POST /api/users/logout`
+
+No request body. If a `session_token` cookie is present, the server revokes the matching session. Other sessions belonging to the same user are unaffected.
+
+**204 response:** empty body, with a `Set-Cookie` header instructing the browser to delete `session_token` (`Max-Age=0`, matching cookie path and security attributes). Logout also succeeds when the cookie is missing, expired, or unknown; repeated logout requests are safe.
+
+### Authentication scope
+
+Authentication sessions expire 24 hours after creation and are lost on application restart. The authentication dependency currently protects `/api/users/me` only. Analysis-session and equity endpoints do not enforce user authentication or ownership. CSRF protection, rate limiting, and bounded password processing are not implemented in this version. Do not expose it publicly before authentication hardening and appropriate access controls are in place.
+
+See [Authentication sessions](../backend/services/README.md#authentication-sessions) for service-level lifetime and storage rules.
 
 ## Sessions and board
 
@@ -430,7 +493,8 @@ For status values, result fields, terminal behavior, reconnection, heartbeats, a
 
 | Status | When |
 | --- | --- |
-| **404** | A session is unknown, expired, or closed. |
+| **401** | Invalid login credentials, or missing, invalid, revoked, or expired authentication cookie on a protected endpoint. |
+| **404** | An analysis session is unknown, expired, or closed. |
 | **409** | A mutation or second calculation is attempted while an equity calculation is unfinished, a different PLO mode is requested while player ranges exist, or the normalized username is already registered. |
 | **422** | Invalid request field/path value or invalid domain operation, such as a bad board, range, filter expression, group path, or missing mutation target. |
 

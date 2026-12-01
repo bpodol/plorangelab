@@ -4,7 +4,7 @@
 
 PLO RangeLab's Python backend accepts PLO4/PLO5 player ranges, community boards, and card-based filters, then calculates multiway equity using exact enumeration or Monte Carlo estimation. It separates **transport and request validation**, **session and range state**, and **domain algorithms** so each layer has a clear responsibility.
 
-The backend also persists user accounts through the registration service and asynchronous PostgreSQL access integrated into FastAPI. Application analysis sessions and computational state remain in memory.
+The backend also persists user accounts through the registration service and asynchronous PostgreSQL access integrated into FastAPI. Login verifies credentials and issues process-local authentication sessions. Authentication sessions, application analysis sessions, and computational state remain in memory.
 
 This page is the **entry point for investigating the backend codebase**. It maps the components and common execution paths to their detailed documentation; it does not repeat their implementations or the client-facing API contracts.
 
@@ -13,7 +13,8 @@ This page is the **entry point for investigating the backend codebase**. It maps
 | If you want to understand… | Read |
 | --- | --- |
 | How FastAPI initializes resources and handles HTTP and SSE requests | [API architecture](api/README.md) |
-| Which service owns registration, sessions, player ranges, filters, and calculation jobs | [Services overview](services/README.md) |
+| Which service owns registration, authentication, analysis sessions, player ranges, filters, and calculation jobs | [Services overview](services/README.md) |
+| Authentication token lifetime, storage and revocation | [Authentication sessions](services/README.md#authentication-sessions) |
 | Database schema, asynchronous connectivity, migrations, and integration testing | [Database infrastructure](database.md) |
 | Player slots, board transitions, per-street ranges, filter trees, and weighted coverage | [Range management](services/range-management.md) |
 | Session expiry, equity job status, worker execution, progress, and cancellation | [Sessions and equity jobs](services/session-and-jobs.md) |
@@ -33,7 +34,10 @@ FastAPI application (api/main.py)
 │   ├── PLO4/PLO5 starting-hand orderings
 │   └── five-card hand-ranking tables
 ├── startup: database engine and session factory
-├── Users router → DbSession → register_user() → user repository → PostgreSQL
+├── startup: AuthSessionManager and periodic cleanup task
+├── Users router
+│   ├── registration/login → DbSession → user repository → PostgreSQL
+│   └── login/me/logout → AuthSessionManager (in-memory identity registry)
 ├── Analysis HTTP routers (sessions, players, filters, equity SSE)
 │   ├── session dependencies and guards
 │   ├── POST equity submission
@@ -67,7 +71,7 @@ Equity calculation worker
 
 `EngineResources` is prepared at application startup and shared by session range managers. Mutable player, board, and filter state belongs to individual sessions. The equity HTTP router attaches jobs to sessions; the job factory itself does not manage session ownership.
 
-The database infrastructure supports the registration path through the application-owned session factory:
+The database infrastructure supports the registration and login paths through the application-owned session factory:
 
 ```text
 Database infrastructure (db/)
@@ -90,7 +94,7 @@ Database integration tests (tests/integration/)
 └── isolated asynchronous database sessions
 ```
 
-For schema definitions, connection management, and testing details, see [Database infrastructure](database.md). For registration and password hashing, see the [services overview](services/README.md#user-registration).
+For schema definitions, connection management, and testing details, see [Database infrastructure](database.md). For registration, login, and password processing, see the [services overview](services/README.md#user-registration).
 
 ## Follow an equity calculation
 
@@ -110,16 +114,18 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 - **Services versus computation:** `RangeManager` owns the shared PLO mode, street states, board transitions, and player slots. Each `PlayerRange` owns one player's filtering state for one street. Equity algorithms remain delegated to the `equity` package.
 - **API versus services:** HTTP and SSE handlers validate requests, guard access to session state, and serialize results. They rely on services for state changes and on domain modules for evaluation.
 - **Concurrency versus failure atomicity:** Clone-based range updates avoid publishing partially modified state after a failed operation. Session locks and REST mutation guards coordinate API-mediated access; they are not a general guarantee that every backend object is safe for arbitrary concurrent mutation.
-- **Persistence versus application state:** The `db` package defines persistent user and saved range models. Application sessions, player ranges, filter states, and equity jobs remain process-local and are not persisted to PostgreSQL.
-- **Database infrastructure versus business logic:** The database layer provides ORM models, engine/session factories, and user repositories. The registration service owns transactions and password hashing coordination. Login, authentication, range serialization, and saved-range operations are not yet implemented.
+- **Persistence versus application state:** The `db` package defines persistent user and saved range models. Authentication sessions, analysis sessions, player ranges, filter states, and equity jobs remain process-local and are not persisted to PostgreSQL.
+- **Database infrastructure versus business logic:** The database layer provides ORM models, engine/session factories, and user repositories. The user service owns transactions and password hashing/verification coordination. Range serialization and saved-range operations are not yet implemented.
+- **Authentication versus authorization:** `AuthSessionManager` resolves authenticated identity. Analysis sessions are not yet associated with users, and analysis endpoints do not enforce ownership. Authentication hardening remains pending.
 
 ## Where to investigate a problem
 
 | Symptom or question | Start with |
 | --- | --- |
-| A request returns HTTP 404, 409, or 422 | [API architecture](api/README.md), then [REST API contract](../api/rest.md) |
+| A request returns HTTP 401, 404, 409, or 422 | [API architecture](api/README.md), then [REST API contract](../api/rest.md) |
 | An SSE stream disconnects, reconnects, or reports unexpected status | [Equity SSE protocol](../api/sse.md), then [API architecture](api/README.md) |
-| A session expires or a calculation does not stop immediately | [Sessions and equity jobs](services/session-and-jobs.md) |
+| A login fails or an authentication token expires | [User login](services/README.md#user-login) and [Authentication sessions](services/README.md#authentication-sessions) |
+| An analysis session expires or a calculation does not stop immediately | [Sessions and equity jobs](services/session-and-jobs.md) |
 | A board change regenerates filters, reuses cached filters, or changes the range size | [Range management](services/range-management.md) |
 | A filter expression or generated definition matches unexpected hands | [Filter expression engine](filter-engine.md) |
 | Filter activation or coverage is surprising | [Range management](services/range-management.md) |
@@ -133,7 +139,7 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 | Location | Primary role |
 | --- | --- |
 | [`src/plorangelab/api/`](../../src/plorangelab/api/) | FastAPI app, dependencies, schemas, and HTTP/SSE routers |
-| [`src/plorangelab/services/`](../../src/plorangelab/services/) | User registration, session lifecycle, range state, filtering state, and equity jobs |
+| [`src/plorangelab/services/`](../../src/plorangelab/services/) | User registration, authentication, analysis-session lifecycle, range state, filtering state, and equity jobs |
 | [`src/plorangelab/config.py`](../../src/plorangelab/config.py) | Application configuration |
 | [`src/plorangelab/security/`](../../src/plorangelab/security/) | Password hashing and verification |
 | [`src/plorangelab/equity/`](../../src/plorangelab/equity/) | Equity calculation algorithms and results |
@@ -144,4 +150,4 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 | [`alembic/`](../../alembic/) | Database schema migrations |
 | [`tests/integration/`](../../tests/integration/) | PostgreSQL integration tests and disposable database fixtures |
 
-The current API uses process-local sessions and an application-owned thread pool. The database engine and session factory are integrated into the API runtime for user registration. See the subsystem documents for specific limitations and implementation guarantees; this overview is intentionally a map, not a detailed specification of individual components.
+The current API uses process-local sessions and an application-owned thread pool. The database engine and session factory are integrated into the API runtime for user registration and login. See the subsystem documents for specific limitations and implementation guarantees; this overview is intentionally a map, not a detailed specification of individual components.

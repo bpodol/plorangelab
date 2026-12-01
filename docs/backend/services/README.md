@@ -2,7 +2,7 @@
 
 ## Start here
 
-The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, and **user registration**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
+The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, and **user registration and authentication**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
 
 This page is a **navigation map**: use it to find which component owns a behavior, then follow the subsystem document or source file for details.
 
@@ -31,6 +31,12 @@ register_user() (users.py)
 |-- security/passwords.py (password hashing)
 `-- db/repositories/users.py (user insertion)
     `-- PostgreSQL
+
+login() (users.py)
+|-- db/repositories/users.py (user lookup)
+|-- security/passwords.py (password verification)
+`-- AuthSessionManager (auth_session_manager.py)
+    `-- in-memory authentication sessions
 ```
 
 Each session owns a `RangeManager`. The session may also reference a job created with `start_equity_job()`. The application caller attaches and coordinates that job; it is **not automatically registered by the job factory**.
@@ -42,6 +48,8 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 | Investigating… | Start with | Source |
 | --- | --- | --- |
 | User registration, username normalization, duplicate detection | [User registration](#user-registration) | [`users.py`](../../../src/plorangelab/services/users.py) |
+| Credential verification and login | [User login](#user-login) | [`users.py`](../../../src/plorangelab/services/users.py) |
+| Authentication token issuance, expiry, revocation | [Authentication sessions](#authentication-sessions) | [`auth_session_manager.py`](../../../src/plorangelab/services/auth_session_manager.py) |
 | Session creation, inactivity, deletion, cleanup | [Sessions and equity jobs](session-and-jobs.md) | [`session_manager.py`](../../../src/plorangelab/services/session_manager.py) |
 | Job submission, status, cancellation, progress notifications | [Sessions and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
 | Adding/removing players, changing the shared board, invoking equity | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
@@ -66,7 +74,7 @@ The sequence describes the **service-level flow**. Session-job association, API 
 `services/users.py` coordinates account creation independently of HTTP. The caller supplies a validated username, plaintext password, and an `AsyncSession` without an active transaction.
 
 1. Hash the password using `await asyncio.to_thread(hash_password, password)` before opening the session transaction. This uses the event loop's default executor, not the dedicated two-worker equity executor.
-2. Enter `async with session.begin()`, convert the username to lowercase, and call the user repository's `create_user()` with the encoded hash. The repository adds and flushes the ORM object.
+2. Convert the username to lowercase, enter `async with session.begin()`, and call the user repository's `create_user()` with the encoded hash. The repository adds and flushes the ORM object.
 3. Exit the transaction context, committing on success, and return the persisted `User`. If an exception occurs inside the context, the transaction is rolled back.
 4. Outside the transaction context, translate a SQLAlchemy `IntegrityError` only when its original Psycopg exception is `UniqueViolation` for `uq_users_username`. Raise `UsernameAlreadyExistsError` with the original exception as its cause. Other failures propagate.
 
@@ -74,9 +82,49 @@ PostgreSQL enforces username uniqueness. Lowercase storage makes registrations t
 
 [`security/passwords.py`](../../../src/plorangelab/security/passwords.py) uses a shared `argon2-cffi` `PasswordHasher` with its default Argon2id parameters. `hash_password()` generates a fresh random salt and returns the entire encoded hash, including algorithm parameters and salt. `verify_password()` returns `True` for a match and `False` for `VerifyMismatchError`; malformed hashes and unexpected verification failures propagate. Passwords are not stripped or case-normalized.
 
-Registration does not authenticate a user, create an authentication session, or associate analysis sessions with an account. Login must apply the same username normalization. Registration rate limiting, an application-specific hashing concurrency limit, and deployment-time hashing benchmarks remain to be addressed before public deployment.
+Registration does not authenticate a user, create an authentication session, or associate analysis sessions with an account.
 
 See [Database infrastructure](../database.md#request-scoped-sessions-and-transaction-ownership) for transaction ownership and [REST API](../../api/rest.md#register-user) for the HTTP contract.
+
+## User login
+
+`login()` in `services/users.py` authenticates credentials and returns a new opaque authentication token. Like registration, it expects an `AsyncSession` without an active transaction. The configured session factory uses `expire_on_commit=False`, allowing the service to read the loaded user attributes after the lookup transaction ends.
+
+1. Normalize the username to lowercase and retrieve the user through `get_user_by_username()` inside `async with session.begin()`.
+2. After the transaction has ended, select the stored password hash if the user exists, or `DUMMY_PASSWORD_HASH` otherwise. The dummy hash is generated once at module import with the same hasher.
+3. Verify the original password using `await asyncio.to_thread(verify_password, password, password_hash)`. No database transaction is held during password verification. Performing a hash verification for unknown usernames reduces credential-lookup timing differences; it does not guarantee identical response times.
+4. Raise `InvalidCredentialsError` if the user is missing or verification returns `False`, even when the submitted password matches the dummy hash. Unexpected database or verification errors propagate.
+5. Only after successful verification of an existing account, call `AuthSessionManager.create_session(user.id)` and return the raw token. The router owns cookie creation and translates invalid credentials into HTTP 401.
+
+Both hashing and verification use the event loop's default executor, not the dedicated equity executor. An application-specific admission/concurrency limit, authentication rate limiting, CSRF protection, and deployment-time hashing benchmarks remain pending before public deployment.
+
+## Authentication sessions
+
+`AuthSessionManager` owns a separate process-local registry for authenticated user identity. It is distinct from `SessionManager`, which owns analysis state, and from SQLAlchemy database sessions.
+
+```text
+AuthSessionManager
+`-- _sessions: dict[bytes, AuthSession]
+    |-- key: SHA-256 digest of bearer token
+    `-- AuthSession (frozen dataclass)
+        |-- user_id: UUID
+        |-- created_at: UTC datetime
+        `-- expires_at: UTC datetime
+```
+
+| Operation | Contract |
+| --- | --- |
+| `create_session(user_id)` | Generate a token with `secrets.token_urlsafe(32)`, store its SHA-256 digest and session metadata, and return the raw token. |
+| `get_user_id(token)` | Look up its digest; return the user UUID, or `None` if unknown or expired. Remove expired entries encountered during lookup. |
+| `revoke_session(token)` | Remove the matching digest if present; unknown tokens are ignored. |
+| `remove_expired_sessions()` | Remove every entry with `expires_at <= now`. |
+| `cleanup_loop()` | Sleep for `CLEANUP_INTERVAL` (3,600 seconds), remove expired entries, and repeat until cancelled. |
+
+The fixed lifetime (`SESSION_TTL`) is 24 hours from creation, measured using UTC wall-clock timestamps. Lookups do not refresh it. An expired token is rejected immediately on lookup even if periodic cleanup has not run yet. Multiple sessions may belong to one user; revoking one does not revoke the others.
+
+Only token digests are retained as registry keys. The raw token is returned to the caller for delivery in the authentication cookie and must be treated as a secret. The registry is intended for use from one asyncio event loop; it has no thread synchronization, database persistence, or cross-process coordination. Application restart invalidates existing tokens. FastAPI creates one manager per lifespan, starts its cleanup task, and cancels and awaits that task at shutdown.
+
+The manager resolves identity from session metadata; it does not re-query the account, associate analysis sessions with users, or enforce resource ownership. See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses.
 
 ## Subsystem documents
 

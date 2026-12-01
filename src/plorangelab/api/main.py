@@ -1,7 +1,7 @@
 """Initialize the FastAPI application and manage shared resources.
 
-Loads equity engine resources, creates the session registry and
-thread pool, registers API routers, and coordinates shutdown.
+Loads equity engine resources, initializes database and session managers,
+registers API routers, and coordinates background tasks and shutdown.
 """
 
 import asyncio
@@ -26,6 +26,11 @@ from .routers.users import router as users_router
 
 
 async def cancel_task(task: asyncio.Task[None]) -> None:
+    """Request task cancellation and await its termination.
+
+    Suppresses CancelledError; other task failures propagate.
+    """
+
     task.cancel()
 
     try:
@@ -39,22 +44,24 @@ async def lifespan(app: FastAPI):
     """Initialize shared resources and release them on application shutdown.
 
     Startup:
-        Load precomputed equity engine resources.
-        Create the in-memory SessionManager.
-        Create a ThreadPoolExecutor with two workers.
+        Load configuration and precomputed equity engine resources.
+        Create the database engine and session factory.
+        Create the authentication session manager and start its cleanup task.
+        Create the two-worker equity executor and analysis session manager.
 
     Shutdown:
-        Close all registered sessions and request cancellation
-        of their unfinished equity calculations.
-        Shut down the executor, cancelling queued futures and
-        waiting for running workers to finish.
+        Clear analysis sessions and request cancellation of unfinished jobs.
+        Shut down the equity executor, cancelling queued futures and waiting
+        for running workers to finish.
+        Cancel and await the authentication cleanup task.
+        Dispose of the database engine.
 
-    Resources are stored on app.state for use by API handlers.
+    Resources are stored on app.state for use by API handlers. Registered
+    cleanup callbacks also run if startup fails after acquiring resources.
 
     Notes:
         Running equity calculations use cooperative cancellation.
-        Executor shutdown waits for running workers to exit rather
-        than forcibly terminating their threads.
+        Authentication sessions are held in memory for this lifespan.
     """
 
     settings = Settings()
