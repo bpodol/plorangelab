@@ -10,7 +10,9 @@ Start with this document when investigating **how an incoming request reaches ap
 
 | Source | Responsibility |
 | --- | --- |
-| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity executor, authentication manager/cleanup task, database engine/session factory, router and exception-handler registration. |
+| [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity executor, authentication manager/cleanup task, database engine/session factory, router, middleware, and exception-handler registration. |
+| [`middleware.py`](../../../src/plorangelab/api/middleware.py) | Application-wide origin validation for unsafe HTTP methods. |
+| [`config.py`](../../../src/plorangelab/config.py) | Environment configuration, including the allowed-origin set. |
 | [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
 | [`schemas.py`](../../../src/plorangelab/api/schemas.py) | Pydantic request/response shapes and basic field validation. |
 | [`exception_handlers.py`](../../../src/plorangelab/api/exception_handlers.py) | Application-wide sanitized request-validation errors. |
@@ -24,13 +26,15 @@ Start with this document when investigating **how an incoming request reaches ap
 ```text
 FastAPI app (main.py)
 ├── lifespan
-│   ├── Settings() → DATABASE_URL
+│   ├── Settings() → DATABASE_URL + ALLOWED_ORIGINS
 │   ├── load_resources() → EngineResources
 │   ├── create_db_engine() → create_session_factory() → app.state.db_session_factory
 │   ├── AuthSessionManager → app.state.auth_manager + cleanup task
 │   ├── ThreadPoolExecutor(max_workers=2) → app.state.executor
-│   └── SessionManager(resources) → app.state.session_manager
+│   ├── SessionManager(resources) → app.state.session_manager
+│   └── settings.allowed_origins → app.state.allowed_origins
 │
+├── HTTP middleware (csrf_protection) → origin check / HTTP 403
 ├── Users router
 │   ├── DbSession → register_user()/login() → PostgreSQL
 │   └── AuthManager → login/me/logout → AuthSessionManager
@@ -53,18 +57,30 @@ One database engine and session factory, one `SessionManager`, one `AuthSessionM
 
 `lifespan()` in `main.py` performs the following work:
 
-1. Load `Settings()` (requiring `DATABASE_URL`) and call `load_resources()` to prepare equity-engine resources.
+1. Load `Settings()` (requiring `DATABASE_URL` and `ALLOWED_ORIGINS`) and call `load_resources()` to prepare equity-engine resources.
 2. Create the asynchronous database engine and session factory.
 3. Construct `AuthSessionManager` and start its periodic cleanup loop as an asyncio task.
 4. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
 5. Construct `SessionManager(resources)`.
-6. Publish the session factory, executor, session manager, and authentication manager on `app.state`.
+6. Publish the session factory, executor, session manager, authentication manager, and immutable allowed-origin set on `app.state`.
 
-The five routers (sessions, players, filters, equity SSE, users) and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
+The five routers (sessions, players, filters, equity SSE, users) the CSRF middleware, and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
 
 `AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then cancels and awaits the authentication cleanup task using `cancel_task()`, then disposes the database engine. Queued futures can be cancelled; already-running workers must finish cooperatively. Database connections are opened lazily; startup does not probe PostgreSQL.
 
 The authentication and analysis session registries, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
+
+## CSRF protection
+
+`csrf_protection()` in `middleware.py` is registered as HTTP middleware in `main.py`. It applies to the whole application, independently of cookie presence or endpoint authentication.
+
+For `GET`, `HEAD`, and `OPTIONS`, the middleware forwards the request without checking its origin. For any other method, it reads the `Origin` header and checks exact membership in `app.state.allowed_origins`. Missing or untrusted origins return `JSONResponse(status_code=403, content={"detail": "Invalid request origin"})` without invoking `call_next()`. Accepted requests continue normally to routing, dependency resolution, and validation.
+
+`Settings` requires `ALLOWED_ORIGINS` at startup. Its validator splits the environment string on commas, strips surrounding whitespace, discards empty entries, and deduplicates entries into a `frozenset`. An empty result or an entry equal to `*` or `null` raises a validation error. Individual origin URL syntax is not validated or normalized; configure explicit scheme/host/port origins without paths or trailing slashes. Invalid settings prevent startup before engine resources are loaded.
+
+This check mitigates browser-based cross-site request forgery, including login and logout CSRF. It is not CORS middleware, authentication, or authorization: non-browser callers can supply their own `Origin`. Safe-method handlers must not perform security-sensitive state changes. Analysis-session ownership and additional authentication hardening remain separate concerns.
+
+The client-facing contract is documented in [REST API](../../api/rest.md#request-origin-policy).
 
 ## REST request path
 
@@ -72,7 +88,8 @@ A typical filter mutation follows this path:
 
 ```text
 Client
-└── routers/filters.py
+├── csrf_protection() → reject untrusted unsafe requests with HTTP 403
+└── routers/filters.py (if accepted)
     ├── FastAPI parses path, query, and JSON body
     ├── dependencies.get_session()
     │   └── SessionManager.get_session(session_id)
@@ -201,6 +218,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | Investigating… | Start here | Further reading |
 | --- | --- | --- |
 | Resource initialization or shutdown | `main.py` | [Services overview](../services/README.md) |
+| Origin rejection / 403 | `middleware.py`, `config.py` | [CSRF protection](#csrf-protection) |
 | Session lookup / 404 / locking / 409 | `dependencies.py` | [Sessions and equity jobs](../services/session-and-jobs.md) |
 | Invalid request body or response shape | `schemas.py`, `exception_handlers.py` | [REST contract](../../api/rest.md) |
 | Registration or duplicate username | `routers/users.py`, `services/users.py` | [User registration](../services/README.md#user-registration) |
@@ -217,7 +235,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 - Five routers are registered: session/board REST, player REST, filter REST, equity HTTP/SSE, and users (registration/authentication). The current implementation does **not** expose REST endpoints to delete or enumerate sessions.
 - Session expiration is lazy: `SessionManager.get_session()` checks a **30-minute** inactivity timeout, except while a job is unfinished. It does not run a periodic expiration sweep.
 - User accounts are persisted; authentication sessions remain process-local. Durable analysis-session storage, a distributed session registry, multi-worker coordination, and general broadcast subscriptions are not implemented.
-- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection, authentication rate limiting, and bounded password processing are pending. This intermediate authentication implementation is not ready for public deployment.
+- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection is implemented; authentication rate limiting and bounded password processing are pending. This intermediate authentication implementation is not ready for public deployment.
 - HTTP validation and session/job conflicts use HTTP errors; calculation failures are represented in the SSE event payload with `status: "failed"` and an `error` message.
 
 ## Related documentation

@@ -16,6 +16,11 @@ from plorangelab.api import main as api_module
 from plorangelab.config import Settings
 
 
+@pytest.fixture(autouse=True)
+def allowed_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://testserver,http://localhost:5173")
+
+
 def test_settings_requires_non_empty_database_url(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -186,6 +191,9 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
         assert app.state.session_manager is manager
         assert app.state.executor is executor
         assert app.state.auth_manager is auth_lifecycle.manager
+        assert app.state.allowed_origins == frozenset(
+            {"https://testserver", "http://localhost:5173"}
+        )
         auth_lifecycle.constructor.assert_called_once_with()
         auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
         await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
@@ -314,3 +322,29 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
     assert auth_lifecycle.stopped.is_set()
     engine.dispose.assert_awaited_once_with()
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origins", [None, "", "*", "null"])
+async def test_lifespan_rejects_invalid_origin_configuration_before_loading_resources(
+    monkeypatch: pytest.MonkeyPatch,
+    origins: str | None,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/test")
+    if origins is None:
+        monkeypatch.delenv("ALLOWED_ORIGINS", raising=False)
+    else:
+        monkeypatch.setenv("ALLOWED_ORIGINS", origins)
+
+    load_resources = Mock()
+    create_db_engine = Mock()
+    monkeypatch.setattr(api_module, "load_resources", load_resources)
+    monkeypatch.setattr(api_module, "create_db_engine", create_db_engine)
+
+    with pytest.raises(ValidationError) as exc_info:
+        async with api_module.lifespan(FastAPI()):
+            pytest.fail("lifespan should not yield with invalid configuration")
+
+    assert exc_info.value.errors()[0]["loc"] == ("allowed_origins",)
+    load_resources.assert_not_called()
+    create_db_engine.assert_not_called()

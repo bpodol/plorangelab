@@ -1,7 +1,8 @@
 """Initialize the FastAPI application and manage shared resources.
 
 Loads equity engine resources, initializes database and session managers,
-registers API routers, and coordinates background tasks and shutdown.
+registers API routers and middleware, and coordinates background tasks
+and shutdown.
 """
 
 import asyncio
@@ -18,6 +19,7 @@ from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
+from .middleware import csrf_protection
 from .routers.equity_sse import router as equity_sse_router
 from .routers.filters import router as filters_router
 from .routers.players import router as players_router
@@ -56,7 +58,8 @@ async def lifespan(app: FastAPI):
         Cancel and await the authentication cleanup task.
         Dispose of the database engine.
 
-    Resources are stored on app.state for use by API handlers. Registered
+    Resources are stored on app.state for use by API handlers. The configured
+    origin allowlist is also stored there for CSRF middleware. Registered
     cleanup callbacks also run if startup fails after acquiring resources.
 
     Notes:
@@ -92,11 +95,14 @@ async def lifespan(app: FastAPI):
         app.state.session_manager = session_manager
         app.state.executor = executor
         app.state.auth_manager = auth_manager
+        app.state.allowed_origins = settings.allowed_origins
 
         yield
 
 
 app = FastAPI(lifespan=lifespan)
+
+app.middleware("http")(csrf_protection)
 
 app.add_exception_handler(
     RequestValidationError,

@@ -6,7 +6,7 @@
 
 PLO RangeLab is a full-stack application built around a custom Python equity engine. It supports weighted hand ranges, multiway equity calculations, and range filtering.
 
-**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented. Authentication hardening, analysis-session ownership, saved range persistence, and further UI improvements are in progress.
+**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration, authentication, and origin-based CSRF protection are implemented. Authentication hardening, analysis-session ownership, saved range persistence, and further UI improvements are in progress.
 
 ## Features
 
@@ -20,6 +20,7 @@ PLO RangeLab is a full-stack application built around a custom Python equity eng
 - **Session-based REST API** for managing player ranges and boards, returning current-street filter snapshots when ranges are added or replaced.
 - **User registration** with lowercase username normalization, Argon2id password hashing, and duplicate-username detection.
 - **Backend authentication** with login, logout, current-user lookup, secure session cookies, and expiring in-memory authentication sessions.
+- **Origin-based CSRF protection** for unsafe HTTP requests using a configured allowlist.
 
 ## Tech Stack
 
@@ -47,7 +48,7 @@ Equity calculations execute in dedicated worker threads to avoid blocking the AP
 
 FastAPI initializes the asynchronous database engine and session factory at startup. Registration persists accounts to PostgreSQL, and login retrieves them for password verification; connections are opened lazily when needed. Authentication sessions are held in a separate process-local registry with a fixed 24-hour lifetime. Analysis sessions, player ranges, filter states, and equity jobs also remain in memory.
 
-Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. CSRF protection, authentication rate limiting, and bounded password processing are pending; do not expose this intermediate implementation publicly.
+Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. Origin-based CSRF protection is implemented. Authentication rate limiting and bounded password processing are pending; do not expose this intermediate implementation publicly.
 
 ## Documentation
 
@@ -83,7 +84,7 @@ From the repository root, install dependencies:
 uv sync
 ```
 
-Configure the database before running the backend locally. Create a `.env` file in the repository root using `.env.example` as a template and configure the database credentials and `DATABASE_URL`.
+Configure the database before running the backend locally. Create a `.env` file in the repository root using `.env.example` as a template and configure the database credentials, `DATABASE_URL`, and `ALLOWED_ORIGINS`.
 
 Start PostgreSQL:
 
@@ -103,7 +104,9 @@ Start the FastAPI development server:
 uv run --env-file .env uvicorn plorangelab.api.main:app --reload
 ```
 
-`DATABASE_URL` is required at startup. Engine initialization does not check database connectivity; registration and login require a reachable, migrated PostgreSQL database. If the environment is already configured, `--env-file .env` is unnecessary.
+`DATABASE_URL` and `ALLOWED_ORIGINS` are required at startup. `ALLOWED_ORIGINS` is a comma-separated list of trusted client origins (for example, `http://localhost:5173` for a Vite development server running at that address). Match the actual browser-facing scheme, host, and port, without a trailing slash or path. Unsafe HTTP requests without an allowed `Origin` receive HTTP 403, including requests from non-browser clients. See the [REST API origin policy](docs/api/rest.md#request-origin-policy).
+
+Engine initialization does not check database connectivity; registration and login require a reachable, migrated PostgreSQL database. If the environment is already configured, `--env-file .env` is unnecessary.
 
 For authentication testing, use HTTPS (or the HTTPS TestClient setup used by the API tests) because the session cookie has the `Secure` attribute. The HTTP development command above does not configure TLS. See the [REST API authentication contract](docs/api/rest.md#users) for cookie behavior.
 
@@ -184,7 +187,7 @@ npm run build
 
 ## Roadmap
 
-- Add origin-based CSRF protection, authentication rate limiting, and bounded password processing.
+- Add authentication rate limiting and bounded password processing.
 - Integrate registration, login, logout, and authentication state into the frontend.
 - Associate application sessions with authenticated users.
 - Implement range serialization and saved range persistence.

@@ -193,11 +193,12 @@ POSTGRES_USER=dev_user
 POSTGRES_PASSWORD=dev_password
 POSTGRES_DB=plorangelab
 DATABASE_URL=postgresql+psycopg://dev_user:dev_password@127.0.0.1:5433/plorangelab
+ALLOWED_ORIGINS=http://localhost:5173
 ```
 
 Replace the example credentials with your local values. The credentials, database name, and host port in `DATABASE_URL` must match the Compose configuration. Percent-encode URL-reserved characters in connection URL credentials when necessary.
 
-Docker Compose uses `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` to initialize PostgreSQL. Python and Alembic use `DATABASE_URL`. Compose reads `.env` for variable substitution; Python does not automatically load that file. Use `uv run --env-file .env` when a command requires the local database configuration.
+Docker Compose uses `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` to initialize PostgreSQL. Python and Alembic use `DATABASE_URL`. FastAPI also requires `ALLOWED_ORIGINS`; Alembic does not use this setting. Set it to the actual trusted browser-facing origins (the Vite address above is illustrative). See [CSRF protection](api/README.md#csrf-protection). Compose reads `.env` for variable substitution; Python does not automatically load that file. Use `uv run --env-file .env` when a command requires the local database configuration.
 
 Start the database:
 

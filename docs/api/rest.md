@@ -8,6 +8,26 @@ This document describes routes implemented by `src/plorangelab/api/routers/sessi
 
 Paths below are relative to the API host. Bodies and responses use JSON except where no body is returned. `{session_id}` identifies an in-memory session and `{player_id}` is a **zero-based integer 0 through 5**.
 
+## Request origin policy
+
+The application enforces origin-based CSRF protection before route handling, including for requests that do not require authentication.
+
+- `GET`, `HEAD`, and `OPTIONS` bypass origin validation.
+- All other methods require an `Origin` header whose value exactly matches an entry in `ALLOWED_ORIGINS`.
+- Missing or untrusted origins receive HTTP 403, before endpoint execution or request-body validation. `Referer` is not used as a fallback.
+
+```json
+{"detail": "Invalid request origin"}
+```
+
+Browser clients normally have the `Origin` header supplied by the browser for unsafe requests. Non-browser clients must explicitly provide an allowed origin. For example, when `http://localhost:5173` is configured:
+
+```http
+Origin: http://localhost:5173
+```
+
+The allowlist matches the client origin, not a URL path. This policy is not CORS configuration or authentication; supplying an allowed origin does not establish a user's identity. See [backend API architecture](../backend/api/README.md#csrf-protection) for configuration and limitations.
+
 ## Endpoint index
 
 | Method | Path | Success | Purpose |
@@ -120,7 +140,7 @@ No request body. If a `session_token` cookie is present, the server revokes the 
 
 ### Authentication scope
 
-Authentication sessions expire 24 hours after creation and are lost on application restart. The authentication dependency currently protects `/api/users/me` only. Analysis-session and equity endpoints do not enforce user authentication or ownership. CSRF protection, rate limiting, and bounded password processing are not implemented in this version. Do not expose it publicly before authentication hardening and appropriate access controls are in place.
+Authentication sessions expire 24 hours after creation and are lost on application restart. The authentication dependency currently protects `/api/users/me` only. Analysis-session and equity endpoints do not enforce user authentication or ownership. Origin-based CSRF protection is implemented; rate limiting and bounded password processing are not yet implemented. Do not expose it publicly before authentication hardening and appropriate access controls are in place.
 
 See [Authentication sessions](../backend/services/README.md#authentication-sessions) for service-level lifetime and storage rules.
 
@@ -494,6 +514,7 @@ For status values, result fields, terminal behavior, reconnection, heartbeats, a
 | Status | When |
 | --- | --- |
 | **401** | Invalid login credentials, or missing, invalid, revoked, or expired authentication cookie on a protected endpoint. |
+| **403** | Missing or untrusted request origin on a method other than GET, HEAD, or OPTIONS. |
 | **404** | An analysis session is unknown, expired, or closed. |
 | **409** | A mutation or second calculation is attempted while an equity calculation is unfinished, a different PLO mode is requested while player ranges exist, or the normalized username is already registered. |
 | **422** | Invalid request field/path value or invalid domain operation, such as a bad board, range, filter expression, group path, or missing mutation target. |
