@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
 
 from plorangelab.services.auth_session_manager import SESSION_TTL
 from plorangelab.services.users import (
@@ -12,7 +12,13 @@ from plorangelab.services.users import (
     register_user,
 )
 
-from ..dependencies import AuthenticatedUserId, AuthManager, DbSession
+from ..dependencies import (
+    AuthenticatedUserId,
+    AuthManager,
+    DbSession,
+    enforce_login_rate_limit,
+    enforce_registration_rate_limit,
+)
 from ..schemas import CurrentUserResponse, LoginRequest, RegisterUserRequest
 
 router = APIRouter(
@@ -21,7 +27,12 @@ router = APIRouter(
 )
 
 
-@router.post("", status_code=status.HTTP_201_CREATED, response_class=Response)
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_class=Response,
+    dependencies=[Depends(enforce_registration_rate_limit)],
+)
 async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Response:
     """Register a user and return HTTP 201 with an empty body.
 
@@ -42,7 +53,12 @@ async def create_user(db_session: DbSession, request: RegisterUserRequest) -> Re
     return Response(status_code=status.HTTP_201_CREATED)
 
 
-@router.post("/login", status_code=status.HTTP_200_OK, response_class=Response)
+@router.post(
+    "/login",
+    status_code=status.HTTP_200_OK,
+    response_class=Response,
+    dependencies=[Depends(enforce_login_rate_limit)],
+)
 async def login_user(
     db_session: DbSession,
     auth_manager: AuthManager,

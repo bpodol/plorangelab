@@ -9,6 +9,7 @@ equity calculation is pending or running.
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from math import ceil
 from typing import Annotated
 from uuid import UUID
 
@@ -16,7 +17,10 @@ from fastapi import Cookie, Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.rate_limiter import RateLimiter
 from plorangelab.services.session_manager import Session, SessionManager
+
+from .schemas import LoginRequest
 
 PlayerId = Annotated[int, Path(ge=0, le=5)]
 
@@ -188,3 +192,52 @@ AuthenticatedUserId = Annotated[
     UUID,
     Depends(get_authenticated_user_id),
 ]
+
+
+def get_client_ip(request: Request) -> str:
+    if request.client is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to identify client",
+        )
+
+    return request.client.host
+
+
+def enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
+    allowed, retry_after = limiter.try_acquire(key)
+
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests",
+            headers={"Retry-After": str(ceil(retry_after))},
+        )
+
+
+async def enforce_registration_rate_limit(
+    request: Request,
+) -> None:
+    ip = get_client_ip(request)
+
+    enforce_rate_limit(
+        request.app.state.registration_limiter,
+        ip,
+    )
+
+
+async def enforce_login_rate_limit(
+    http_request: Request,
+    request: LoginRequest,
+) -> None:
+    ip = get_client_ip(http_request)
+
+    enforce_rate_limit(
+        http_request.app.state.login_ip_limiter,
+        ip,
+    )
+
+    enforce_rate_limit(
+        http_request.app.state.login_username_limiter,
+        request.username.lower(),
+    )

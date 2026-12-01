@@ -16,6 +16,7 @@ from plorangelab.bootstrap import load_resources
 from plorangelab.config import Settings
 from plorangelab.db import create_db_engine, create_session_factory
 from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.rate_limiter import RateLimiter
 from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
@@ -80,6 +81,29 @@ async def lifespan(app: FastAPI):
         cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
         stack.push_async_callback(cancel_task, cleanup_task)
 
+        registration_limiter = RateLimiter(
+            capacity=3,
+            refill_rate=1 / 60,
+        )
+
+        login_ip_limiter = RateLimiter(
+            capacity=10,
+            refill_rate=5 / 60,
+        )
+
+        login_username_limiter = RateLimiter(
+            capacity=5,
+            refill_rate=1 / 60,
+        )
+
+        for limiter in (
+            registration_limiter,
+            login_ip_limiter,
+            login_username_limiter,
+        ):
+            cleanup_task = asyncio.create_task(limiter.cleanup_loop())
+            stack.push_async_callback(cancel_task, cleanup_task)
+
         executor = ThreadPoolExecutor(max_workers=2)
         stack.push_async_callback(
             asyncio.to_thread,
@@ -96,6 +120,9 @@ async def lifespan(app: FastAPI):
         app.state.executor = executor
         app.state.auth_manager = auth_manager
         app.state.allowed_origins = settings.allowed_origins
+        app.state.registration_limiter = registration_limiter
+        app.state.login_ip_limiter = login_ip_limiter
+        app.state.login_username_limiter = login_username_limiter
 
         yield
 

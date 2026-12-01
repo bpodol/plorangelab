@@ -194,18 +194,26 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
         assert app.state.allowed_origins == frozenset(
             {"https://testserver", "http://localhost:5173"}
         )
+        limiters = (
+            app.state.registration_limiter,
+            app.state.login_ip_limiter,
+            app.state.login_username_limiter,
+        )
+        assert all(isinstance(limiter, api_module.RateLimiter) for limiter in limiters)
+        assert len({id(limiter) for limiter in limiters}) == 3
+        api_module.ThreadPoolExecutor.assert_called_once_with(max_workers=2)
         auth_lifecycle.constructor.assert_called_once_with()
         auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
         await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
-        assert len(auth_lifecycle.tasks) == 1
-        assert not auth_lifecycle.tasks[0].done()
+        assert len(auth_lifecycle.tasks) == 4
+        assert all(not task.done() for task in auth_lifecycle.tasks)
         api_module.create_db_engine.assert_called_once_with(
             "postgresql+psycopg://localhost/test"
         )
         api_module.create_session_factory.assert_called_once_with(engine)
         api_module.SessionManager.assert_called_once_with(resources)
 
-    assert auth_lifecycle.tasks[0].cancelled()
+    assert all(task.cancelled() for task in auth_lifecycle.tasks)
     assert auth_lifecycle.stopped.is_set()
     assert order == ["clear", "shutdown", "cancel_auth_cleanup", "dispose"]
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
@@ -273,8 +281,8 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
         auth_lifecycle.manager.cleanup_loop.assert_not_called()
     else:
         auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
-        assert len(auth_lifecycle.tasks) == 1
-        assert auth_lifecycle.tasks[0].cancelled()
+        assert len(auth_lifecycle.tasks) == 4
+        assert all(task.cancelled() for task in auth_lifecycle.tasks)
 
     if failure_at == "manager":
         executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
@@ -317,8 +325,8 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
         async with api_module.lifespan(FastAPI()):
             await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
 
-    assert len(auth_lifecycle.tasks) == 1
-    assert auth_lifecycle.tasks[0].cancelled()
+    assert len(auth_lifecycle.tasks) == 4
+    assert all(task.cancelled() for task in auth_lifecycle.tasks)
     assert auth_lifecycle.stopped.is_set()
     engine.dispose.assert_awaited_once_with()
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
