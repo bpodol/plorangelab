@@ -2,7 +2,7 @@
 
 ## Overview
 
-The API layer exposes **REST endpoints** for user registration, authentication, and in-memory analysis session, board, player-range, and filter operations, plus **HTTP submit/cancel endpoints and SSE streaming** for asynchronous equity calculations. It handles transport validation and responses; range management, filter evaluation, and equity algorithms live in the services and domain modules.
+The API layer exposes **REST endpoints** for user registration, authentication, and in-memory analysis workspace, board, player-range, and filter operations, plus **HTTP submit/cancel endpoints and SSE streaming** for asynchronous equity calculations. It handles transport validation and responses; range management, filter evaluation, and equity algorithms live in the services and domain modules.
 
 Start with this document when investigating **how an incoming request reaches application state**. For the external client contracts, see [REST API](../../api/rest.md) and [Equity SSE protocol](../../api/sse.md).
 
@@ -13,11 +13,11 @@ Start with this document when investigating **how an incoming request reaches ap
 | [`main.py`](../../../src/plorangelab/api/main.py) | FastAPI application, lifespan startup/shutdown, shared equity and password executors, authentication manager, rate limiters and their cleanup tasks, database engine/session factory, router, middleware, and exception-handler registration. |
 | [`middleware.py`](../../../src/plorangelab/api/middleware.py) | Application-wide origin validation for unsafe HTTP methods. |
 | [`config.py`](../../../src/plorangelab/config.py) | Environment configuration, including the allowed-origin set. |
-| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, authentication rate-limit enforcement, shared password executor resolution, analysis session resolution, validated player slot indices, locked read/edit guards for REST. |
+| [`dependencies.py`](../../../src/plorangelab/api/dependencies.py) | Request-scoped database sessions, authenticated identity resolution, authentication rate-limit enforcement, shared password executor resolution, authentication-owned workspace resolution, validated player slot indices, locked read/edit guards for REST. |
 | [`schemas.py`](../../../src/plorangelab/api/schemas.py) | Pydantic request/response shapes and basic field validation. |
 | [`exception_handlers.py`](../../../src/plorangelab/api/exception_handlers.py) | Application-wide sanitized request-validation errors. |
 | [`routers/users.py`](../../../src/plorangelab/api/routers/users.py) | User registration, login, identity lookup, logout, cookie management, and HTTP error translation. |
-| [`routers/sessions.py`](../../../src/plorangelab/api/routers/sessions.py) | Session creation, session-wide PLO mode changes, and community board updates. |
+| [`routers/workspaces.py`](../../../src/plorangelab/api/routers/workspaces.py) | Workspace creation, workspace-wide PLO mode changes, and community board updates. |
 | [`routers/players.py`](../../../src/plorangelab/api/routers/players.py) | Add, replace, and remove player ranges. |
 | [`routers/filters.py`](../../../src/plorangelab/api/routers/filters.py) | Create, activate, clear, and delete filters/groups. |
 | [`routers/equity_sse.py`](../../../src/plorangelab/api/routers/equity_sse.py) | HTTP job submission/cancellation and asynchronous SSE event streaming. |
@@ -29,11 +29,10 @@ FastAPI app (main.py)
 │   ├── Settings() → DATABASE_URL + ALLOWED_ORIGINS
 │   ├── load_resources() → EngineResources
 │   ├── create_db_engine() → create_session_factory() → app.state.db_session_factory
-│   ├── AuthSessionManager → app.state.auth_manager + cleanup task
 │   ├── three RateLimiter instances → app.state.*_limiter + cleanup tasks
 │   ├── PasswordExecutor() → app.state.password_executor
 │   ├── ThreadPoolExecutor(max_workers=2) → app.state.executor
-│   ├── SessionManager(resources) → app.state.session_manager
+│   ├── AuthSessionManager(resources) → app.state.auth_manager + cleanup task
 │   └── settings.allowed_origins → app.state.allowed_origins
 │
 ├── HTTP middleware (csrf_protection) → origin check / HTTP 403
@@ -44,37 +43,44 @@ FastAPI app (main.py)
 │   └── AuthManager → login/me/logout → AuthSessionManager
 ├── RequestValidationError handler → sanitized HTTP 422
 │
-├── REST routers (sessions, players, filters)
-│   └── dependencies.py → Session → RangeManager
+├── REST routers (workspaces, players, filters)
+│   └── AuthSessionDep → WorkspaceManagerDep → WorkspaceDep → RangeManager
 │       └── StreetState → PlayerRange
 │
 └── Equity HTTP/SSE router (equity_sse.py)
-    ├── POST submit/cancel → Session → EquityJob
-    ├── GET events → StreamingResponse → job snapshot/subscriber
+    ├── POST submit/cancel → WorkspaceDep → EquityJob
+    ├── GET events → AuthSessionDep + WorkspaceDep → StreamingResponse
+    │   └── job snapshot/subscriber + authentication revocation/expiry
     └── start_equity_job() → application-owned executor
         └── worker → RangeManager.calculate_equity() → equity engine
 ```
 
-One database engine and session factory, one `SessionManager`, one `AuthSessionManager`, three independent `RateLimiter` instances, one `PasswordExecutor`, and one application-owned equity executor are shared within a FastAPI application lifespan. Each analysis session has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
+One database engine and session factory, one `AuthSessionManager`, three independent `RateLimiter` instances, one `PasswordExecutor`, and one application-owned equity executor are shared within a FastAPI application lifespan. Each authentication session owns its own `WorkspaceManager`; each workspace has its **own mutable `RangeManager`**, initialized using shared engine resources, plus an optional current `EquityJob`.
 
 ## Application lifetime
 
 `lifespan()` in `main.py` performs the following work:
 
-1. Load `Settings()` (requiring `DATABASE_URL` and `ALLOWED_ORIGINS`) and call `load_resources()` to prepare equity-engine resources.
+1. Load `Settings()` (requiring `DATABASE_URL` and `ALLOWED_ORIGINS`) and prepare shared `EngineResources` with `load_resources()`.
 2. Create the asynchronous database engine and session factory.
-3. Construct `AuthSessionManager` and start its periodic cleanup loop as an asyncio task.
-4. Construct the three authentication rate limiters and start a separate cleanup task for each.
-5. Construct `PasswordExecutor()` with its defaults (two workers, twelve outstanding jobs) and register its asynchronous shutdown callback.
-6. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
-7. Construct `SessionManager(resources)`.
-8. Publish the session factory, both executors, session manager, authentication manager, rate limiters, and immutable allowed-origin set on `app.state`.
+3. Construct the three authentication rate limiters and start a cleanup task for each.
+4. Construct `PasswordExecutor()` (two workers, twelve outstanding jobs).
+5. Construct `ThreadPoolExecutor(max_workers=2)` for equity jobs.
+6. Construct `AuthSessionManager(resources)` and start its periodic cleanup task.
+7. Publish the session factory, executors, authentication manager, rate limiters, and immutable allowed-origin set on `app.state`. Workspace managers are created per login, not stored globally on `app.state`.
 
-The five routers (sessions, players, filters, equity SSE, users), the CSRF middleware, and the custom `RequestValidationError` handler are registered at **module initialization**, separately from the lifespan context.
+The five routers (workspaces, players, filters, equity SSE, users), the CSRF middleware, and the custom `RequestValidationError` handler are registered at **module initialization**.
 
-`AsyncExitStack` registers resource cleanup as resources are acquired and executes callbacks in reverse order, including when startup fails after a callback has been registered. Shutdown calls `session_manager.clear()` to close registered analysis sessions and **request** cancellation of their unfinished jobs, then calls `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`, then awaits `password_executor.shutdown()`, then cancels and awaits the three rate-limiter cleanup tasks in reverse registration order, then the authentication cleanup task, using `cancel_task()`, then disposes the database engine. Queued futures can be cancelled; running equity jobs use cooperative cancellation, while running password operations are allowed to finish. Database connections are opened lazily; startup does not probe PostgreSQL.
+`AsyncExitStack` executes cleanup callbacks in reverse registration order, including after partial startup failures:
 
-The authentication and analysis session registries, rate-limit buckets, password executor, equity jobs, progress snapshots, and SSE subscriber callbacks are **process-local and in memory**. The current implementation does not provide persistence or cross-process synchronization for these objects.
+1. Cancel and await the authentication cleanup loop using `cancel_task()`.
+2. Await `auth_manager.close()`: invalidate all remaining logins and their workspaces, request cooperative equity cancellation, and wait for tracked workspace cleanup tasks (individual failures are logged).
+3. Call `executor.shutdown(wait=True, cancel_futures=True)` through `asyncio.to_thread()`.
+4. Await `password_executor.shutdown()`.
+5. Cancel and await the rate-limiter cleanup tasks in reverse registration order.
+6. Dispose of the database engine.
+
+Queued equity futures can be cancelled; running equity jobs stop cooperatively, while running password operations are allowed to finish. Database connections are opened lazily; startup does not probe PostgreSQL. Authentication sessions, workspace registries, rate-limit buckets, executors, jobs, progress snapshots, and subscriber callbacks are **process-local and in memory**, without cross-process synchronization or persistence.
 
 ## CSRF protection
 
@@ -84,7 +90,7 @@ For `GET`, `HEAD`, and `OPTIONS`, the middleware forwards the request without ch
 
 `Settings` requires `ALLOWED_ORIGINS` at startup. Its validator splits the environment string on commas, strips surrounding whitespace, discards empty entries, and deduplicates entries into a `frozenset`. An empty result or an entry equal to `*` or `null` raises a validation error. Individual origin URL syntax is not validated or normalized; configure explicit scheme/host/port origins without paths or trailing slashes. Invalid settings prevent startup before engine resources are loaded.
 
-This check mitigates browser-based cross-site request forgery, including login and logout CSRF. It is not CORS middleware, authentication, or authorization: non-browser callers can supply their own `Origin`. Safe-method handlers must not perform security-sensitive state changes. Analysis-session ownership and additional authentication hardening remain separate concerns.
+This check mitigates browser-based cross-site request forgery, including login and logout CSRF. It is not CORS middleware, authentication, or authorization: non-browser callers can supply their own `Origin`. Safe-method handlers must not perform security-sensitive state changes. Workspace ownership is enforced separately by authentication and workspace dependencies.
 
 The client-facing contract is documented in [REST API](../../api/rest.md#request-origin-policy).
 
@@ -125,32 +131,34 @@ Client
 ├── csrf_protection() → reject untrusted unsafe requests with HTTP 403
 └── routers/filters.py (if accepted)
     ├── FastAPI parses path, query, and JSON body
-    ├── dependencies.get_session()
-    │   └── SessionManager.get_session(session_id)
-    ├── editable_session(session)
-    │   ├── acquire Session.lock
-    │   └── verify session is open and no unfinished equity job
-    ├── session.manager.add_filter(...)
-    │   └── active StreetState
-    │       └── PlayerRange
-    │           └── filter evaluator
+    ├── AuthSessionDep → await get_auth_session() → HTTP 401 if invalid
+    ├── WorkspaceManagerDep → auth_session.workspace_manager
+    ├── WorkspaceDep → get_workspace(session_id)
+    │   └── WorkspaceManager.get_workspace(session_id) → HTTP 404 if unavailable
+    ├── editable_workspace(workspace)
+    │   ├── acquire Workspace.lock
+    │   └── verify workspace/owner are open and no unfinished equity job
+    ├── workspace.manager.add_filter(...)
+    │   └── active StreetState → PlayerRange → filter evaluator
     ├── RangeManager returns PlayerFilterSnapshot
     ├── PlayerFilterSnapshotResponse validates and serializes
     └── HTTP JSON response
 ```
 
-`SessionDep` resolves an existing session through `SessionManager.get_session()`. A missing or expired session produces **HTTP 404**. Successful resolution refreshes session activity, but does **not** hold the lock until the endpoint returns; the endpoint explicitly enters a context manager to do that.
+`AuthSessionDep` validates the cookie and resolves the owning authentication session on the asyncio event loop. `WorkspaceManagerDep` returns that session's manager. `WorkspaceDep` resolves the existing workspace within it; there is no global workspace lookup. A foreign ID produces the same HTTP 404 as an unknown ID. The path parameter is still named `session_id` for compatibility.
 
-### Session guards
+Workspace lookup and synchronous analysis handlers run in worker threads. A successful lookup refreshes activity but does not hold the workspace lock through endpoint execution. Creation uses `WorkspaceManagerDep` directly; manager closure during creation is mapped to HTTP 401.
 
-| Guard | Checks while holding `Session.lock` | REST use |
+### Workspace guards
+
+| Guard | Checks while holding `Workspace.lock` | REST use |
 | --- | --- | --- |
-| `locked_session(session)` | Session is not closed; otherwise 404. | Available for protected reads; the removed filter-read routes no longer use it. |
-| `editable_session(session)` | Same closed check, plus no unfinished equity job; otherwise 409. | Mode, board, player-range, and filter mutations. |
+| `locked_workspace(workspace)` | Workspace is not individually closed and its shared `owner_closed` event is not set; otherwise 404. | Job lookup, submission and cancellation. |
+| `editable_workspace(workspace)` | Same closure checks, plus no unfinished equity job; otherwise 409. | Mode, board, player-range, and filter mutations. |
 
-`locked_session()` rechecks `session.closed` because deletion can occur between dependency resolution and the protected operation. `editable_session()` also prevents a running equity calculation from observing concurrent **API-mediated range mutations**. This is a convention enforced at these API entry points, not an automatic thread-safety feature of `RangeManager`.
+`locked_workspace()` rechecks closure because deletion or owner invalidation can occur between dependency resolution and the protected operation. Operations that already passed the guard are not forcibly interrupted. `editable_workspace()` prevents a running calculation from observing concurrent **API-mediated range mutations**; it is not an automatic thread-safety feature of `RangeManager`.
 
-`PlayerId` validates path indices **0–5**. Pydantic models validate fields and simple constraints; deeper checks such as card notation, filter expressions, invalid group paths, and range availability happen in the services. The REST routers generally convert service `ValueError` exceptions to HTTP 422. The mode endpoint also converts the `RuntimeError` raised when attempting to change mode with active player ranges into HTTP 409.
+`PlayerId` validates path indices **0–5**. Pydantic validates basic constraints; domain validation happens in the services. REST routers generally translate `ValueError` to HTTP 422. The mode endpoint also translates the `RuntimeError` for a mode change with active player ranges to HTTP 409.
 
 ### Snapshot responses
 
@@ -172,43 +180,45 @@ The application-wide `RequestValidationError` handler returns HTTP 422 with an a
 
 `POST /api/users/login` validates `LoginRequest`, applies the IP and username rate limits, resolves `DbSession`, `AuthManager`, and `PasswordExecutorDep`, and passes the original credentials and shared executor to `login()`. The service reads the account and verifies the password outside its database transaction. The router maps `InvalidCredentialsError` to HTTP 401; success returns an empty HTTP 200 and an opaque `session_token` cookie with `HttpOnly`, `Secure`, `SameSite=lax`, `Path=/`, and a maximum age matching `SESSION_TTL`.
 
-`get_auth_manager()` retrieves the shared manager from `app.state`. The asynchronous `get_authenticated_user_id()` dependency reads the optional cookie, resolves it through `get_user_id()`, and raises HTTP 401 when missing or invalid. The manager's state operations are invoked from the event loop; the synchronous dependency merely returns its reference. `AuthenticatedUserId` exposes the resolved UUID to `GET /api/users/me`, which returns `CurrentUserResponse` without a database query.
+`get_auth_manager()` retrieves the shared manager from `app.state`. Asynchronous `get_auth_session()` reads the cookie and awaits `AuthSessionManager.get_session()`, raising HTTP 401 for a missing or invalid token under normal cleanup. `get_authenticated_user_id()` derives the UUID from `AuthSessionDep`; `GET /api/users/me` returns it without a database query. Registry operations remain on the event loop.
 
-`POST /api/users/logout` optionally revokes the presented token and deletes the cookie using the same path and security attributes. It returns HTTP 204 even without a valid session. It does not require the authenticated-user dependency or database access.
+`POST /api/users/logout` awaits `auth_manager.revoke_session()` for the presented token and deletes its cookie. Invalidation is synchronous with respect to the event loop; lock-taking workspace cleanup is offloaded to a tracked worker task. Other logins remain intact. Logout normally returns HTTP 204 even without a valid session; an unexpected cleanup error may propagate before the cookie deletion response.
 
 See [User registration](../services/README.md#user-registration), [User login](../services/README.md#user-login), [Authentication sessions](../services/README.md#authentication-sessions), and the [REST API contract](../../api/rest.md#users).
 
 ## Equity HTTP/SSE request path
 
-The calculation API separates job submission/cancellation (HTTP POST) from updates (HTTP GET with `StreamingResponse`). The session keeps the current `EquityJob` even when a client disconnects.
+The calculation API separates job submission/cancellation (HTTP POST) from updates (HTTP GET with `StreamingResponse`). The workspace keeps the current `EquityJob` even when a client disconnects.
 
 ```text
 FastAPI application (api/main.py; equity-related components only)
 ├── startup: load_resources() → EngineResources
 │   ├── PLO4/PLO5 starting-hand orderings
 │   └── five-card hand-ranking tables
-├── HTTP routers (sessions, players, filters, equity SSE)
-│   ├── session dependencies and guards
+├── HTTP routers (workspaces, players, filters, equity SSE)
+│   ├── workspace dependencies and guards
 │   ├── POST equity submission
-│   │   ├── validate session and player configuration
+│   │   ├── validate workspace and player configuration
 │   │   ├── start_equity_job() → thread pool
-│   │   └── attach EquityJob to Session
+│   │   └── attach EquityJob to Workspace
 │   ├── POST equity cancellation
 │   │   └── EquityJob.cancel()
 │   └── GET equity SSE stream (StreamingResponse)
 │       ├── EquityJob.get_snapshot()
 │       ├── subscriber notifications
 │       └── progress and terminal events
-└── SessionManager (in-memory registry)
-    └── Session
-        ├── RangeManager (mode, active street, street states)
-        │   └── _streets: dict[Street, StreetState]
-        │       └── StreetState (board + six player slots)
-        │           └── PlayerRange | None
-        └── EquityJob | None
-            ├── Future[EquityResult]
-            ├── cancellation event
-            └── progress snapshots and subscriber
+└── AuthSessionManager
+    └── AuthSession (per login)
+        └── WorkspaceManager (per-login registry)
+            └── Workspace
+                ├── RangeManager (mode, active street, street states)
+                │   └── _streets: dict[Street, StreetState]
+                │       └── StreetState (board + six player slots)
+                │           └── PlayerRange | None
+                └── EquityJob | None
+                    ├── Future[EquityResult]
+                    ├── cancellation event
+                    └── progress snapshots and subscriber
 
 Equity calculation worker
 └── RangeManager.calculate_equity()
@@ -218,13 +228,14 @@ Equity calculation worker
         └── exact enumeration or Monte Carlo
 ```
 
-The submission handler validates the session, accepts at most one unfinished job, and assigns the new `EquityJob` under `Session.lock`. The job factory does not attach the job to its session. The application-owned executor runs the CPU-intensive work, separate from the FastAPI event loop.
+The submission handler validates the workspace, accepts at most one unfinished job, and assigns the new `EquityJob` under `Workspace.lock`. The job factory does not attach the job to its workspace. The application-owned executor runs the CPU-intensive work, separate from the FastAPI event loop.
 
-SSE stream generation is asynchronous. A worker's subscriber callback can run on another thread, so the router uses `loop.call_soon_threadsafe()` to wake an `asyncio.Event` before yielding new status/progress. The response can send `: heartbeat` comments during idle periods. When a job finishes, its future triggers a subscriber notification even without intermediate progress.
+SSE stream generation is asynchronous. A worker's subscriber callback can run on another thread, so the router uses `loop.call_soon_threadsafe()` to wake an `asyncio.Event` before yielding new status/progress. The response can send `: heartbeat` comments during idle periods. The generator also waits for `AuthSession.revoked` and limits its wait to the remaining authentication lifetime. It checks authorization before subscription and before yielding application events. Cleanup unsubscribes before awaiting cancellation of the revocation listener. When a job finishes, its future triggers a subscriber notification even without intermediate progress.
 
 ### Job lifetime versus stream lifetime
 
-- **The session owns the job.** Closing an SSE connection does not itself cancel the worker.
+- **The workspace owns the job.** Closing an SSE connection does not itself cancel the worker.
+- Revocation or expiry ends an open stream without a special terminal authentication event. Revocation also triggers workspace cleanup; expiry cleanup is lazy or periodic. Previously yielded data cannot be retracted.
 - The stream reads the latest progress or final result and yields a terminal event once; clients call `EventSource.close()` after a terminal status to avoid automatic reconnection.
 - Each job has **one subscriber callback** and a latest-value progress snapshot. A new subscription replaces the old one; this is not a broadcast mechanism or durable event log.
 - `EventSource` handles temporary reconnects. A permanent connection error is handled by the current frontend by requesting HTTP cancellation and clearing its local reference.
@@ -236,16 +247,17 @@ The stream and HTTP request contracts are specified in [Equity SSE protocol](../
 
 | Mechanism | Protects or coordinates | Does not guarantee |
 | --- | --- | --- |
-| `SessionManager.lock` | In-memory session registry access. | Protection of a session's ranges. |
-| `Session.lock` | Session closed/activity checks, REST guards, job association/submission/cancellation checks. | Automatic safety for arbitrary callers mutating `RangeManager`. |
+| `WorkspaceManager.lock` | In-memory workspace registry access. | Protection of a workspace's ranges. |
+| `Workspace.lock` | Workspace closed/activity checks, REST guards, job association/submission/cancellation checks. | Automatic safety for arbitrary callers mutating `RangeManager`. |
 | `EquityJob.lock` | Latest progress and subscriber callback. | Isolation of the worker's referenced range manager. |
-| `threading.Event` | Cooperative cancellation request. | Forced termination or immediate completion. |
-| `asyncio.Event` | Wake the SSE response generator when progress or terminal state changes. | A durable queue of all progress events. |
+| Manager closure `threading.Event` | Invalidate all owned workspaces without registry/workspace locks. | Interrupting work that has already passed its guard. |
+| Job cancellation `threading.Event` | Cooperative cancellation request. | Forced termination or immediate completion. |
+| `asyncio.Event` | Wake the SSE generator on job updates or authentication revocation. | A durable queue of all progress events. |
 | `loop.call_soon_threadsafe()` | Forward worker-thread notifications to the event loop safely. | Delivery of every intermediate snapshot. |
 
-Session state mutations from REST are rejected while a job has an unfinished future. The equity submit endpoint also rejects starting a second unfinished job for the same session. However, there is **no single cross-request transaction or general-purpose lock** protecting all internal service access; non-API callers must enforce their own synchronization.
+Workspace state mutations from REST are rejected while a job has an unfinished future. The equity submit endpoint also rejects starting a second unfinished job for the same workspace. However, there is **no single cross-request transaction or general-purpose lock** protecting all internal service access; non-API callers must enforce their own synchronization.
 
-The job's `Future` can finish shortly after submission. HTTP 202 and `"status": "starting"` mean **submitted**, not necessarily still running. Cancellation signals the worker; a terminal SSE outcome follows when the job actually finishes. See [Equity SSE protocol](../../api/sse.md) for the payload fields.
+The job's `Future` can finish shortly after submission. HTTP 202 and `"status": "starting"` mean **submitted**, not necessarily still running. Cancellation signals the worker; a terminal SSE outcome follows when the job actually finishes if the stream remains authorized and connected. See [Equity SSE protocol](../../api/sse.md) for the payload fields.
 
 ## Find the relevant code
 
@@ -254,24 +266,24 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | Resource initialization or shutdown | `main.py` | [Services overview](../services/README.md) |
 | Origin rejection / 403 | `middleware.py`, `config.py` | [CSRF protection](#csrf-protection) |
 | Authentication rate-limit rejection / 429 | `dependencies.py`, `services/rate_limiter.py` | [Authentication rate limiting](#authentication-rate-limiting) |
-| Session lookup / 404 / locking / 409 | `dependencies.py` | [Sessions and equity jobs](../services/session-and-jobs.md) |
+| Workspace lookup / 404 / locking / 409 | `dependencies.py` | [Workspaces and equity jobs](../services/session-and-jobs.md) |
 | Invalid request body or response shape | `schemas.py`, `exception_handlers.py` | [REST contract](../../api/rest.md) |
 | Registration or duplicate username | `routers/users.py`, `services/users.py` | [User registration](../services/README.md#user-registration) |
 | Login, cookie, current user, logout, token expiry | `routers/users.py`, `dependencies.py`, `services/auth_session_manager.py` | [Authentication sessions](../services/README.md#authentication-sessions) |
 | Database session lifecycle | `dependencies.py`, `main.py` | [Database infrastructure](../database.md) |
-| Board and player mutations | `routers/sessions.py`, `routers/players.py` | [Range management](../services/range-management.md) |
+| Board and player mutations | `routers/workspaces.py`, `routers/players.py` | [Range management](../services/range-management.md) |
 | Nested filter path or coverage | `routers/filters.py` | [Range management](../services/range-management.md) and [filter-expression engine](../filter-engine.md) |
 | Job submission, SSE stream, or reconnection | `routers/equity_sse.py` | [Equity SSE protocol](../../api/sse.md) |
-| Progress notifications, cancellation, final result | `routers/equity_sse.py`, `services/equity_job.py` | [Sessions and equity jobs](../services/session-and-jobs.md) |
+| Progress notifications, cancellation, final result | `routers/equity_sse.py`, `services/equity_job.py` | [Workspaces and equity jobs](../services/session-and-jobs.md) |
 | Equity algorithm accuracy/performance | `RangeManager.calculate_equity()` and engine | [Equity engine](../equity.md) |
 
 ## Current scope and limitations
 
-- Five routers are registered: session/board REST, player REST, filter REST, equity HTTP/SSE, and users (registration/authentication). The current implementation does **not** expose REST endpoints to delete or enumerate sessions.
-- Session expiration is lazy: `SessionManager.get_session()` checks a **30-minute** inactivity timeout, except while a job is unfinished. It does not run a periodic expiration sweep.
-- User accounts are persisted; authentication sessions remain process-local. Durable analysis-session storage, a distributed session registry, multi-worker coordination, and general broadcast subscriptions are not implemented.
-- `/api/users/me` requires authentication, but analysis routes do not require it or enforce user ownership. Origin-based CSRF protection, authentication rate limiting, and bounded password processing are implemented. This intermediate implementation is not ready for public deployment without appropriate access controls and deployment safeguards.
-- HTTP validation and session/job conflicts use HTTP errors; calculation failures are represented in the SSE event payload with `status: "failed"` and an `error` message.
+- Five routers are registered: workspace/board REST, player REST, filter REST, equity HTTP/SSE, and users (registration/authentication). The current implementation does **not** expose REST endpoints to delete or enumerate workspaces.
+- Workspace expiration is lazy: `WorkspaceManager.get_workspace()` checks a **30-minute** inactivity timeout, except while a job is unfinished. It does not run a periodic expiration sweep.
+- User accounts are persisted; authentication sessions remain process-local. Durable workspace storage, distributed authentication and workspace registries, multi-worker coordination, and general broadcast subscriptions are not implemented.
+- `/api/users/me` and all analysis routes require authentication. Workspace ownership is enforced per login. Origin-based CSRF protection, authentication rate limiting, and bounded password processing are implemented. Login/workspace resource limits and deployment safeguards remain necessary before public exposure.
+- HTTP validation and workspace/job conflicts use HTTP errors; calculation failures are represented in the SSE event payload with `status: "failed"` and an `error` message.
 
 ## Related documentation
 
@@ -279,5 +291,5 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 - [Equity SSE protocol](../../api/sse.md)
 - [Services overview](../services/README.md)
 - [Range management](../services/range-management.md)
-- [Sessions and equity jobs](../services/session-and-jobs.md)
+- [Workspaces and equity jobs](../services/session-and-jobs.md)
 - [Equity engine](../equity.md)

@@ -1,16 +1,17 @@
 """REST endpoints for creating, replacing, and removing player ranges.
 
-Each session supports six player slots, indexed from 0 to 5.
-Range encoding and player state management are delegated to
-the session's RangeManager.
+Each workspace supports six player slots, indexed from 0 to 5. The workspace's
+RangeManager handles range encoding and player state. Requests require a valid
+authentication cookie and a workspace belonging to that login; otherwise
+return HTTP 401 or 404.
 """
 
 from fastapi import APIRouter, HTTPException
 
 from ..dependencies import (
     PlayerId,
-    SessionDep,
-    editable_session,
+    WorkspaceDep,
+    editable_workspace,
 )
 from ..schemas import PlayerFilterSnapshotResponse, RangeRequest
 
@@ -21,7 +22,7 @@ router = APIRouter(
 
 
 @router.put("/{player_id}", response_model=PlayerFilterSnapshotResponse)
-def add_range(player_id: PlayerId, request: RangeRequest, session: SessionDep):
+def add_range(player_id: PlayerId, request: RangeRequest, workspace: WorkspaceDep):
     """Create or replace the range assigned to a player slot.
 
     Accepts a range expression and PLO mode. Replacing an occupied
@@ -34,14 +35,14 @@ def add_range(player_id: PlayerId, request: RangeRequest, session: SessionDep):
         HTTP 200 with the added player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the player index or range is invalid.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.add_range(
+            snapshot = workspace.manager.add_range(
                 request.hands,
                 player_id,
             )
@@ -52,7 +53,7 @@ def add_range(player_id: PlayerId, request: RangeRequest, session: SessionDep):
 
 
 @router.delete("/{player_id}", status_code=204)
-def delete_range(player_id: PlayerId, session: SessionDep):
+def delete_range(player_id: PlayerId, workspace: WorkspaceDep):
     """Remove the range assigned to a player slot.
 
     Clears the player's range and all associated street and filter
@@ -64,13 +65,13 @@ def delete_range(player_id: PlayerId, session: SessionDep):
         HTTP 204 with no response body.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the player index is outside 0-5.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            session.manager.remove_range(player_id)
+            workspace.manager.remove_range(player_id)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

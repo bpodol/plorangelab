@@ -124,7 +124,10 @@ async def auth_lifecycle(
         tasks.append(task)
         return task
 
-    manager = SimpleNamespace(cleanup_loop=Mock(side_effect=cleanup_loop))
+    manager = SimpleNamespace(
+        cleanup_loop=Mock(side_effect=cleanup_loop),
+        close=AsyncMock(side_effect=lambda: events.append("close_auth")),
+    )
     constructor = Mock(return_value=manager)
     monkeypatch.setattr(api_module, "AuthSessionManager", constructor)
     # Replace only main's reference to asyncio, not the global module.
@@ -164,12 +167,10 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
     resources = object()
     engine = SimpleNamespace(dispose=AsyncMock())
     factory = object()
-    manager = SimpleNamespace(clear=Mock())
     executor = SimpleNamespace(shutdown=Mock())
     password_executor = SimpleNamespace(shutdown=AsyncMock())
     order = auth_lifecycle.events
     engine.dispose.side_effect = lambda: order.append("dispose")
-    manager.clear.side_effect = lambda: order.append("clear")
     password_executor.shutdown.side_effect = lambda: order.append("password_shutdown")
 
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://localhost/test")
@@ -178,7 +179,6 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
     monkeypatch.setattr(
         api_module, "create_session_factory", Mock(return_value=factory)
     )
-    monkeypatch.setattr(api_module, "SessionManager", Mock(return_value=manager))
     monkeypatch.setattr(api_module, "ThreadPoolExecutor", Mock(return_value=executor))
     monkeypatch.setattr(
         api_module, "PasswordExecutor", Mock(return_value=password_executor)
@@ -193,7 +193,6 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
 
     async with api_module.lifespan(app):
         assert app.state.db_session_factory is factory
-        assert app.state.session_manager is manager
         assert app.state.executor is executor
         assert app.state.password_executor is password_executor
         api_module.PasswordExecutor.assert_called_once_with()
@@ -210,7 +209,7 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
         assert all(isinstance(limiter, api_module.RateLimiter) for limiter in limiters)
         assert len({id(limiter) for limiter in limiters}) == 3
         api_module.ThreadPoolExecutor.assert_called_once_with(max_workers=2)
-        auth_lifecycle.constructor.assert_called_once_with()
+        auth_lifecycle.constructor.assert_called_once_with(resources)
         auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
         await asyncio.wait_for(auth_lifecycle.started.wait(), timeout=5)
         assert len(auth_lifecycle.tasks) == 4
@@ -219,17 +218,17 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
             "postgresql+psycopg://localhost/test"
         )
         api_module.create_session_factory.assert_called_once_with(engine)
-        api_module.SessionManager.assert_called_once_with(resources)
 
     assert all(task.cancelled() for task in auth_lifecycle.tasks)
     assert auth_lifecycle.stopped.is_set()
     assert order == [
-        "clear",
+        "cancel_auth_cleanup",
+        "close_auth",
         "shutdown",
         "password_shutdown",
-        "cancel_auth_cleanup",
         "dispose",
     ]
+    auth_lifecycle.manager.close.assert_awaited_once_with()
     password_executor.shutdown.assert_awaited_once_with()
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
 
@@ -237,7 +236,7 @@ async def test_lifespan_wires_resources_and_releases_them_in_order(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "failure_at",
-    ["session_factory", "auth_manager", "password_executor", "executor", "manager"],
+    ["session_factory", "password_executor", "executor", "auth_manager"],
 )
 async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
     monkeypatch: pytest.MonkeyPatch,
@@ -282,16 +281,6 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
             return_value=executor,
         ),
     )
-    monkeypatch.setattr(
-        api_module,
-        "SessionManager",
-        Mock(
-            side_effect=RuntimeError("startup failed")
-            if failure_at == "manager"
-            else None,
-            return_value=SimpleNamespace(clear=Mock()),
-        ),
-    )
 
     async def fake_to_thread(function, *args, **kwargs):
         return function(*args, **kwargs)
@@ -303,20 +292,18 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
             pytest.fail("lifespan should not yield after startup failure")
 
     engine.dispose.assert_awaited_once_with()
-    if failure_at in {"session_factory", "auth_manager"}:
-        assert not auth_lifecycle.tasks
-        auth_lifecycle.manager.cleanup_loop.assert_not_called()
-    else:
-        auth_lifecycle.manager.cleanup_loop.assert_called_once_with()
-        assert len(auth_lifecycle.tasks) == 4
-        assert all(task.cancelled() for task in auth_lifecycle.tasks)
+    auth_lifecycle.manager.cleanup_loop.assert_not_called()
+    auth_lifecycle.manager.close.assert_not_awaited()
+    expected_tasks = 0 if failure_at == "session_factory" else 3
+    assert len(auth_lifecycle.tasks) == expected_tasks
+    assert all(task.cancelled() for task in auth_lifecycle.tasks)
 
-    if failure_at in {"executor", "manager"}:
+    if failure_at in {"executor", "auth_manager"}:
         password_executor.shutdown.assert_awaited_once_with()
     else:
         password_executor.shutdown.assert_not_awaited()
 
-    if failure_at == "manager":
+    if failure_at == "auth_manager":
         executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
     else:
         executor.shutdown.assert_not_called()
@@ -324,7 +311,7 @@ async def test_lifespan_cleans_up_resources_on_partial_startup_failure(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failing_cleanup", ["manager", "executor", "password_executor"]
+    "failing_cleanup", ["auth_manager", "executor", "password_executor"]
 )
 async def test_lifespan_continues_cleanup_after_callback_failure(
     monkeypatch: pytest.MonkeyPatch,
@@ -332,11 +319,12 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
     auth_lifecycle: SimpleNamespace,
 ) -> None:
     engine = SimpleNamespace(dispose=AsyncMock())
-    manager = SimpleNamespace(clear=Mock())
     executor = SimpleNamespace(shutdown=Mock())
     password_executor = SimpleNamespace(shutdown=AsyncMock())
-    if failing_cleanup == "manager":
-        manager.clear.side_effect = RuntimeError("manager cleanup failed")
+    if failing_cleanup == "auth_manager":
+        auth_lifecycle.manager.close.side_effect = RuntimeError(
+            "manager cleanup failed"
+        )
     elif failing_cleanup == "executor":
         executor.shutdown.side_effect = RuntimeError("executor cleanup failed")
     else:
@@ -352,7 +340,6 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
         "create_session_factory",
         Mock(return_value=object()),
     )
-    monkeypatch.setattr(api_module, "SessionManager", Mock(return_value=manager))
     monkeypatch.setattr(api_module, "ThreadPoolExecutor", Mock(return_value=executor))
     monkeypatch.setattr(
         api_module, "PasswordExecutor", Mock(return_value=password_executor)
@@ -370,6 +357,7 @@ async def test_lifespan_continues_cleanup_after_callback_failure(
     assert len(auth_lifecycle.tasks) == 4
     assert all(task.cancelled() for task in auth_lifecycle.tasks)
     assert auth_lifecycle.stopped.is_set()
+    auth_lifecycle.manager.close.assert_awaited_once_with()
     engine.dispose.assert_awaited_once_with()
     executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
     password_executor.shutdown.assert_awaited_once_with()

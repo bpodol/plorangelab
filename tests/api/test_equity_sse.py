@@ -4,6 +4,7 @@ import asyncio
 import json
 from concurrent.futures import Future
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -13,30 +14,34 @@ from fastapi.testclient import TestClient
 from plorangelab.api.routers import equity_sse as sse_module
 from plorangelab.equity import SamplingExhaustedError
 from plorangelab.services.equity_job import EquityJob
-from plorangelab.services.session_manager import Session
+from plorangelab.services.workspace_manager import Workspace
 
 from ._helpers import (
     add_player,
     add_two_players,
-    create_session,
+    create_workspace,
     equity_progress,
     equity_result,
+    get_auth_session,
+    get_workspace_manager,
 )
 
+pytestmark = pytest.mark.usefixtures("authenticated_client")
 
-def _url(session_id: str, job_id: str | None = None) -> str:
-    base = f"/api/sessions/{session_id}/equity"
+
+def _url(workspace_id: str, job_id: str | None = None) -> str:
+    base = f"/api/sessions/{workspace_id}/equity"
     return base if job_id is None else f"{base}/{job_id}"
 
 
-def _attach_job(client: TestClient, session_id: str) -> tuple[Session, EquityJob]:
-    """Install a controllable job in a real test session, without engine work."""
-    session = client.app.state.session_manager.get_session(session_id)
-    assert session is not None
+def _attach_job(client: TestClient, workspace_id: str) -> tuple[Workspace, EquityJob]:
+    """Install a controllable job in a real test workspace, without engine work."""
+    workspace = get_workspace_manager(client).get_workspace(workspace_id)
+    assert workspace is not None
     job = EquityJob()
     job.future = Future()
-    session.equity_job = job
-    return session, job
+    workspace.equity_job = job
+    return workspace, job
 
 
 def _sse_data(body: str) -> dict:
@@ -49,26 +54,26 @@ def _sse_data(body: str) -> dict:
 def test_submit_accepts_valid_players_and_registers_job(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session_id = create_session(client)
-    add_two_players(client, session_id)
-    session = client.app.state.session_manager.get_session(session_id)
-    assert session is not None
+    workspace_id = create_workspace(client)
+    add_two_players(client, workspace_id)
+    workspace = get_workspace_manager(client).get_workspace(workspace_id)
+    assert workspace is not None
 
     job = EquityJob()
     job.future = Future()
     start = Mock(return_value=job)
     monkeypatch.setattr(sse_module, "start_equity_job", start)
 
-    response = client.post(_url(session_id), json={"target_moe": 0.002})
+    response = client.post(_url(workspace_id), json={"target_moe": 0.002})
 
     assert response.status_code == 202
     assert response.json() == {"status": "starting", "job_id": job.job_id}
-    assert session.equity_job is job
+    assert workspace.equity_job is job
     start.assert_called_once_with(
-        manager=session.manager,
+        manager=workspace.manager,
         executor=client.app.state.executor,
         target_moe=0.002,
-        on_finished=session.touch,
+        on_finished=workspace.touch,
     )
 
 
@@ -76,13 +81,13 @@ def test_submit_accepts_valid_players_and_registers_job(
 def test_submit_rejects_too_few_players(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, player_count: int
 ) -> None:
-    session_id = create_session(client)
+    workspace_id = create_workspace(client)
     if player_count:
-        add_player(client, session_id, 0, "AsAhQcJd")
+        add_player(client, workspace_id, 0, "AsAhQcJd")
     start = Mock()
     monkeypatch.setattr(sse_module, "start_equity_job", start)
 
-    response = client.post(_url(session_id), json={"target_moe": 0.002})
+    response = client.post(_url(workspace_id), json={"target_moe": 0.002})
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Invalid player count"
@@ -93,12 +98,12 @@ def test_submit_rejects_too_few_players(
 def test_submit_validates_target_moe(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, target_moe: float
 ) -> None:
-    session_id = create_session(client)
-    add_two_players(client, session_id)
+    workspace_id = create_workspace(client)
+    add_two_players(client, workspace_id)
     start = Mock()
     monkeypatch.setattr(sse_module, "start_equity_job", start)
 
-    response = client.post(_url(session_id), json={"target_moe": target_moe})
+    response = client.post(_url(workspace_id), json={"target_moe": target_moe})
 
     assert response.status_code == 422
     start.assert_not_called()
@@ -107,24 +112,24 @@ def test_submit_validates_target_moe(
 def test_submit_rejects_second_unfinished_job(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session_id = create_session(client)
-    add_two_players(client, session_id)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    add_two_players(client, workspace_id)
+    workspace, job = _attach_job(client, workspace_id)
     start = Mock()
     monkeypatch.setattr(sse_module, "start_equity_job", start)
 
-    response = client.post(_url(session_id), json={"target_moe": 0.002})
+    response = client.post(_url(workspace_id), json={"target_moe": 0.002})
 
     assert response.status_code == 409
-    assert session.equity_job is job
+    assert workspace.equity_job is job
     start.assert_not_called()
 
 
 def test_cancel_requests_cooperative_cancellation(client: TestClient) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
 
-    response = client.post(f"{_url(session_id, job.job_id)}/cancel")
+    response = client.post(f"{_url(workspace_id, job.job_id)}/cancel")
 
     assert response.status_code == 202
     assert response.json() == {"status": "cancelling", "job_id": job.job_id}
@@ -133,34 +138,34 @@ def test_cancel_requests_cooperative_cancellation(client: TestClient) -> None:
 
 
 def test_cancel_rejects_unknown_and_finished_jobs(client: TestClient) -> None:
-    session_id = create_session(client)
-    assert client.post(f"{_url(session_id, 'missing')}/cancel").status_code == 404
+    workspace_id = create_workspace(client)
+    assert client.post(f"{_url(workspace_id, 'missing')}/cancel").status_code == 404
 
-    _, job = _attach_job(client, session_id)
-    assert client.post(f"{_url(session_id, 'wrong-id')}/cancel").status_code == 404
+    _, job = _attach_job(client, workspace_id)
+    assert client.post(f"{_url(workspace_id, 'wrong-id')}/cancel").status_code == 404
 
     assert job.future is not None
     job.future.set_result(equity_result())
-    response = client.post(f"{_url(session_id, job.job_id)}/cancel")
+    response = client.post(f"{_url(workspace_id, job.job_id)}/cancel")
     assert response.status_code == 409
     assert not job.cancel_event.is_set()
 
 
 def test_stream_rejects_unknown_job(client: TestClient) -> None:
-    session_id = create_session(client)
-    response = client.get(f"{_url(session_id, 'missing')}/events")
+    workspace_id = create_workspace(client)
+    response = client.get(f"{_url(workspace_id, 'missing')}/events")
     assert response.status_code == 404
 
 
 def test_stream_returns_completed_result_and_can_be_reconnected(
     client: TestClient,
 ) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_result(equity_result())
 
-    url = f"{_url(session_id, job.job_id)}/events"
+    url = f"{_url(workspace_id, job.job_id)}/events"
     first = client.get(url)
     second = client.get(url)
 
@@ -180,12 +185,12 @@ def test_stream_returns_completed_result_and_can_be_reconnected(
 
 
 def test_stream_returns_cooperatively_cancelled_result(client: TestClient) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_result(replace(equity_progress(), stop_reason="cancelled"))
 
-    response = client.get(f"{_url(session_id, job.job_id)}/events")
+    response = client.get(f"{_url(workspace_id, job.job_id)}/events")
     event = _sse_data(response.text)
 
     assert response.status_code == 200
@@ -205,12 +210,12 @@ def test_stream_returns_cooperatively_cancelled_result(client: TestClient) -> No
 def test_stream_reports_worker_exceptions(
     client: TestClient, exception: Exception, expected_error: str
 ) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_exception(exception)
 
-    response = client.get(f"{_url(session_id, job.job_id)}/events")
+    response = client.get(f"{_url(workspace_id, job.job_id)}/events")
     event = _sse_data(response.text)
 
     assert response.status_code == 200
@@ -220,11 +225,11 @@ def test_stream_reports_worker_exceptions(
 
 
 def test_stream_reports_cancelled_future(client: TestClient) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
     assert job.future is not None and job.future.cancel()
 
-    response = client.get(f"{_url(session_id, job.job_id)}/events")
+    response = client.get(f"{_url(workspace_id, job.job_id)}/events")
     event = _sse_data(response.text)
 
     assert event["status"] == "cancelled"
@@ -233,14 +238,14 @@ def test_stream_reports_cancelled_future(client: TestClient) -> None:
 
 
 def test_stream_reports_invalid_final_result(client: TestClient) -> None:
-    session_id = create_session(client)
-    _, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    _, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_result(
         replace(equity_result(), method="unsupported")
     )  # Invalid schema field.
 
-    response = client.get(f"{_url(session_id, job.job_id)}/events")
+    response = client.get(f"{_url(workspace_id, job.job_id)}/events")
     event = _sse_data(response.text)
 
     assert event["status"] == "failed"
@@ -249,15 +254,17 @@ def test_stream_reports_invalid_final_result(client: TestClient) -> None:
 
 
 def test_stream_pushes_progress_and_then_one_final_event(client: TestClient) -> None:
-    session_id = create_session(client)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_running_or_notify_cancel()
+
+    auth_session = get_auth_session(client)
 
     async def exercise() -> None:
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
         iterator = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         try:
             first_chunk = asyncio.create_task(anext(iterator))
@@ -288,23 +295,25 @@ def test_stream_pushes_progress_and_then_one_final_event(client: TestClient) -> 
         finally:
             await iterator.aclose()
 
-    asyncio.run(exercise())
+    client.portal.call(exercise)
     assert job._subscriber is None
 
 
 def test_reconnecting_replaces_previous_subscriber(client: TestClient) -> None:
-    session_id = create_session(client)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_running_or_notify_cancel()
+
+    auth_session = get_auth_session(client)
 
     async def exercise() -> None:
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
         old = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         new = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         try:
             old_next = asyncio.create_task(anext(old))
@@ -326,24 +335,26 @@ def test_reconnecting_replaces_previous_subscriber(client: TestClient) -> None:
             await old.aclose()
             await new.aclose()
 
-    asyncio.run(exercise())
+    client.portal.call(exercise)
     assert job._subscriber is None
 
 
 def test_disconnection_stops_stream_without_cancelling_job(client: TestClient) -> None:
-    session_id = create_session(client)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+
+    auth_session = get_auth_session(client)
 
     async def exercise() -> None:
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=True))
         iterator = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         with pytest.raises(StopAsyncIteration):
             await anext(iterator)
         await iterator.aclose()
 
-    asyncio.run(exercise())
+    client.portal.call(exercise)
     assert job._subscriber is None
     assert not job.cancel_event.is_set()
 
@@ -351,34 +362,38 @@ def test_disconnection_stops_stream_without_cancelling_job(client: TestClient) -
 def test_stream_sends_heartbeat_without_progress(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session_id = create_session(client)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
     monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.01)
+
+    auth_session = get_auth_session(client)
 
     async def exercise() -> None:
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
         iterator = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         try:
             assert await asyncio.wait_for(anext(iterator), 1) == ": heartbeat\n\n"
         finally:
             await iterator.aclose()
 
-    asyncio.run(exercise())
+    client.portal.call(exercise)
     assert job._subscriber is None
 
 
 def test_invalid_progress_is_skipped_without_ending_stream(client: TestClient) -> None:
-    session_id = create_session(client)
-    session, job = _attach_job(client, session_id)
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
     assert job.future is not None
     job.future.set_running_or_notify_cancel()
+
+    auth_session = get_auth_session(client)
 
     async def exercise() -> None:
         request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
         iterator = sse_module.stream_equity_events(
-            job.job_id, session, request
+            job.job_id, workspace, request, auth_session
         ).body_iterator
         try:
             next_chunk = asyncio.create_task(anext(iterator))
@@ -395,4 +410,236 @@ def test_invalid_progress_is_skipped_without_ending_stream(client: TestClient) -
         finally:
             await iterator.aclose()
 
-    asyncio.run(exercise())
+    client.portal.call(exercise)
+
+
+def test_revocation_wakes_idle_stream_and_unsubscribes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+    token = client.cookies["session_token"]
+    monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 60)
+
+    async def exercise() -> None:
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, auth_session
+        ).body_iterator
+        pending = asyncio.create_task(anext(iterator))
+        try:
+            await asyncio.sleep(0)
+            assert job._subscriber is not None
+            assert not pending.done()
+            await client.app.state.auth_manager.revoke_session(token)
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(pending, timeout=2)
+            assert job._subscriber is None
+            assert job.cancel_event.is_set()
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+
+
+def test_expiration_ends_idle_stream_before_heartbeat(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+    monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 60)
+
+    async def exercise() -> None:
+        # A short deadline exercises the timeout without waiting for a heartbeat.
+        expiring = replace(
+            auth_session, expires_at=datetime.now(UTC) + timedelta(milliseconds=200)
+        )
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, expiring
+        ).body_iterator
+        pending = asyncio.create_task(anext(iterator))
+        try:
+            await asyncio.sleep(0)
+            assert job._subscriber is not None
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(pending, timeout=2)
+            assert job._subscriber is None
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+
+
+def test_cancelling_stream_unsubscribes_without_cancelling_job(
+    client: TestClient,
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+
+    async def exercise() -> None:
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, auth_session
+        ).body_iterator
+        pending = asyncio.create_task(anext(iterator))
+        try:
+            await asyncio.sleep(0)
+            assert job._subscriber is not None
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert job._subscriber is None
+            assert not job.cancel_event.is_set()
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+
+
+@pytest.mark.parametrize("state", ["expired", "at_deadline", "revoked"])
+def test_stream_rechecks_authorization_before_subscribing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+    assert job.future is not None
+    job.future.set_result(equity_result())
+    subscribe = Mock(wraps=job.subscribe)
+
+    def subscribe_to_job(self, callback):
+        assert self is job
+        return subscribe(callback)
+
+    monkeypatch.setattr(EquityJob, "subscribe", subscribe_to_job)
+    clock = Mock()
+    clock.now.return_value = auth_session.expires_at
+    if state == "expired":
+        clock.now.return_value += timedelta(seconds=1)
+    elif state == "revoked":
+        clock.now.return_value -= timedelta(seconds=1)
+    monkeypatch.setattr(sse_module, "datetime", clock)
+
+    async def exercise() -> None:
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, auth_session
+        ).body_iterator
+        if state == "revoked":
+            # Invalidate after the response was created but before iteration starts.
+            auth_session.revoked.set()
+        try:
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(iterator), timeout=2)
+            subscribe.assert_not_called()
+        finally:
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+    assert job._subscriber is None
+
+
+@pytest.mark.parametrize(
+    "snapshot_type",
+    [
+        "sampling_error",
+        "cancelled_future",
+        "worker_error",
+        "completed",
+        "invalid_result",
+        "progress",
+        "idle",
+    ],
+)
+def test_expiration_during_snapshot_read_prevents_further_events(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, snapshot_type: str
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+    assert job.future is not None
+
+    if snapshot_type == "sampling_error":
+        job.future.set_exception(SamplingExhaustedError("No valid showdown"))
+    elif snapshot_type == "cancelled_future":
+        assert job.future.cancel()
+    elif snapshot_type == "worker_error":
+        job.future.set_exception(RuntimeError("private engine error"))
+    elif snapshot_type == "completed":
+        job.future.set_result(equity_result())
+    elif snapshot_type == "invalid_result":
+        job.future.set_result(replace(equity_result(), method="unsupported"))
+    elif snapshot_type == "progress":
+        job.future.set_running_or_notify_cancel()
+        job.update_progress(equity_progress())
+
+    clock = Mock()
+    clock.now.return_value = auth_session.expires_at - timedelta(seconds=1)
+    monkeypatch.setattr(sse_module, "datetime", clock)
+    original_snapshot = job.get_snapshot
+
+    def read_snapshot(self):
+        assert self is job
+        snapshot = original_snapshot()
+        # Expire after the loop's initial authorization check, before emitting data.
+        clock.now.return_value = auth_session.expires_at
+        return snapshot
+
+    monkeypatch.setattr(EquityJob, "get_snapshot", read_snapshot)
+
+    async def exercise() -> None:
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, auth_session
+        ).body_iterator
+        try:
+            with pytest.raises(StopAsyncIteration):
+                await asyncio.wait_for(anext(iterator), timeout=2)
+        finally:
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+    assert clock.now.return_value == auth_session.expires_at
+    assert job._subscriber is None
+
+
+def test_stream_does_not_repeat_unchanged_progress(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id = create_workspace(client)
+    workspace, job = _attach_job(client, workspace_id)
+    auth_session = get_auth_session(client)
+    assert job.future is not None
+    job.future.set_running_or_notify_cancel()
+    job.update_progress(equity_progress())
+    monkeypatch.setattr(sse_module, "HEARTBEAT_SECONDS", 0.01)
+
+    async def exercise() -> None:
+        request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+        iterator = sse_module.stream_equity_events(
+            job.job_id, workspace, request, auth_session
+        ).body_iterator
+        try:
+            first = await asyncio.wait_for(anext(iterator), timeout=2)
+            assert _sse_data(first)["details"]["simulations"] == 1000
+            # One heartbeat is emitted before the next snapshot read. A second
+            # heartbeat proves the unchanged snapshot was not emitted again.
+            for _ in range(2):
+                assert await asyncio.wait_for(anext(iterator), timeout=2) == (
+                    ": heartbeat\n\n"
+                )
+        finally:
+            await iterator.aclose()
+
+    client.portal.call(exercise)
+    assert job._subscriber is None

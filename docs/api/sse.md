@@ -2,7 +2,7 @@
 
 ## Overview
 
-Equity calculations are asynchronous **session jobs**. The client uses HTTP to submit or cancel a calculation and **Server-Sent Events (SSE)** to receive status, progress snapshots, and the terminal outcome. There is no WebSocket endpoint or `start` / `resume` / `cancel` JSON command protocol.
+Equity calculations are asynchronous **workspace jobs**. The client uses HTTP to submit or cancel a calculation and **Server-Sent Events (SSE)** to receive status, progress snapshots, and the terminal outcome. There is no WebSocket endpoint or `start` / `resume` / `cancel` JSON command protocol.
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
@@ -10,11 +10,11 @@ Equity calculations are asynchronous **session jobs**. The client uses HTTP to s
 | `GET` | `/api/sessions/{session_id}/equity/{job_id}/events` | Receive snapshots over SSE. |
 | `POST` | `/api/sessions/{session_id}/equity/{job_id}/cancel` | Request cooperative cancellation. |
 
-Create the session and configure its ranges, board, and PLO mode through the [REST API](rest.md) before submitting a job. The engine uses the mode stored in the session; the equity submit request does **not** include a mode field.
+Create the workspace and configure its ranges, board, and PLO mode through the [REST API](rest.md) before submitting a job. The engine uses the mode stored in the workspace; the equity submit request does **not** include a mode field.
 
 The implementation lives in `src/plorangelab/api/routers/equity_sse.py` and the shared `EquityJob` service. See [backend API architecture](../backend/api/README.md) for locks, worker scheduling, and the notification bridge.
 
-Both POST endpoints require an allowed `Origin` header under the application-wide [request origin policy](rest.md#request-origin-policy). The GET event stream bypasses this check. This does not establish authenticated ownership of the analysis session.
+Both POST endpoints require an allowed `Origin` header under the application-wide [request origin policy](rest.md#request-origin-policy). The GET event stream bypasses this check. All three endpoints also require a valid `session_token` cookie and resolve the workspace within that authentication session. The origin check alone does not establish identity or ownership.
 
 ## Submit a calculation
 
@@ -36,9 +36,9 @@ Accepted submission returns **HTTP 202**:
 }
 ```
 
-`starting` acknowledges job submission, **not** that the worker is already running. The job may initially be `pending` in the shared executor queue. At least two player slots must have ranges on the active street; only one unfinished calculation is permitted per session. A conflicting submission is rejected rather than silently replacing the running job.
+`starting` acknowledges job submission, **not** that the worker is already running. The job may initially be `pending` in the shared executor queue. At least two player slots must have ranges on the active street; only one unfinished calculation is permitted per workspace. A conflicting submission is rejected rather than silently replacing the running job.
 
-The job belongs to the **session**, not to any SSE connection. Its latest progress snapshot and future are held in memory. An application restart loses this state.
+The job belongs to the **workspace**, not to any SSE connection. Its latest progress snapshot and future are held in memory. An application restart loses this state.
 
 ## Stream events
 
@@ -47,7 +47,7 @@ GET /api/sessions/{session_id}/equity/{job_id}/events
 Accept: text/event-stream
 ```
 
-Successful subscriptions return **HTTP 200** and `Content-Type: text/event-stream`. The server sends default (unnamed) SSE messages, so browser clients can use `EventSource.onmessage`:
+Successful authorized subscriptions return **HTTP 200** and `Content-Type: text/event-stream`. The server sends default (unnamed) SSE messages, so browser clients can use `EventSource.onmessage`:
 
 ```text
 data: {"job_id":"example-job-id","status":"running","error":null,"details":{"equities":{"0":0.62,"2":0.38},"method":"monte-carlo","margins_of_error":{"0":0.002,"2":0.002},"simulations":50000,"attempts":52000,"stop_reason":null,"sampler":"rejection","effective_samples":null}}
@@ -78,7 +78,7 @@ Every application message has this outer shape:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `job_id` | string | Identifies the submitted session job. |
+| `job_id` | string | Identifies the submitted workspace job. |
 | `status` | `pending` \| `running` \| `completed` \| `cancelled` \| `failed` | Current job status. |
 | `error` | string or null | Error detail when the job fails. |
 | `details` | object or null | Equity snapshot or terminal result, when available. |
@@ -129,14 +129,14 @@ An accepted cancellation request returns **HTTP 202**:
 
 Cancellation is **cooperative**: the endpoint signals a `threading.Event`, but does not interrupt a running thread or wait for it to finish. The client should keep reading SSE until a terminal event arrives. A worker may finish normally around the same time the cancellation request is accepted.
 
-The active-job guard also applies to session mutations. Immediately submitting again after a cancellation acknowledgment may receive HTTP **409** until the prior job's future has finished.
+The active-job guard also applies to workspace mutations. Immediately submitting again after a cancellation acknowledgment may receive HTTP **409** until the prior job's future has finished.
 
 ## Disconnects, reconnection, and subscribers
 
 - A transient network interruption puts native `EventSource` into its reconnection state. The browser retries the same GET stream without a custom WebSocket retry loop.
 - The backend's `EquityJob` stores **one current subscriber**, not a broadcast fan-out. A newly subscribing stream replaces the earlier subscriber.
 - On subscription, the stream inspects current job status/progress. It may skip intermediate progress that occurred while disconnected, and a terminal result can be returned from the stored job.
-- Closing or losing an SSE stream does **not** inherently cancel the computation; cancellation requires the separate HTTP request.
+- Closing or losing an SSE stream does **not** inherently cancel the computation; Explicit job cancellation uses the separate HTTP request; owner revocation also requests cancellation.
 - The current React hook deliberately treats an unrecoverable `EventSource.CLOSED` state or malformed message as a failure: it closes the stream, **requests cancellation**, releases the local job reference, and offers a fresh calculation rather than showing a manual Reconnect button.
 - HTTP **202** confirms only that cancellation was requested. A quick new submission can be rejected while the old job is still ending.
 
@@ -144,19 +144,22 @@ The server does not provide a durable event log or cross-process resume mechanis
 
 ## Failure and validation boundaries
 
-- A missing or expired session cannot submit or retrieve its job.
+- Missing, revoked, or expired authentication cookies normally return HTTP 401 before a stream is opened. An unknown, closed, expired, or foreign workspace returns HTTP 404; a job ID must identify that workspace's current job.
+- An established stream checks revocation and the fixed expiry deadline before yielding new application events and exits when it observes either condition. Revocation wakes a waiting stream; the wait timeout is bounded by the remaining authentication lifetime. The server closes the stream without a special authentication SSE event. A response already started cannot change its HTTP status to 401, and data already yielded cannot be recalled.
+- Logout requests cancellation of unfinished jobs in the revoked login's workspaces. Authentication expiry itself ends the stream; actual workspace cleanup/cancellation is triggered by an authentication lookup or the periodic sweep. Ordinary client disconnection alone does not cancel the job.
+- A reconnect must authenticate again. If authentication has expired or been revoked, clients should stop reconnecting and restore authentication before creating a new workspace. The current frontend does not yet implement that flow.
 - Submitting or cancelling with a missing or untrusted origin is rejected with HTTP **403** before the job handler executes.
 - Submitting while a job is unfinished is rejected with HTTP **409**.
 - Invalid request data (including bad target values) is rejected through FastAPI/Pydantic or domain validation.
 - An HTTP error **before** a stream is established is distinct from a `failed` job event **inside** an established stream.
 - The frontend parses `event.data` using JSON; its TypeScript interfaces do **not** provide runtime schema validation for all fields.
 
-For specific request validation errors and other session endpoints, see the [REST API](rest.md). For the subscriber notification and worker lifecycle, see [Sessions and equity jobs](../backend/services/session-and-jobs.md).
+For specific request validation errors and other workspace endpoints, see the [REST API](rest.md). For the subscriber notification and worker lifecycle, see [Workspaces and equity jobs](../backend/services/session-and-jobs.md).
 
 ## Related documentation
 
 - [REST API](rest.md)
 - [Backend API architecture](../backend/api/README.md)
-- [Sessions and equity jobs](../backend/services/session-and-jobs.md)
+- [Workspaces and equity jobs](../backend/services/session-and-jobs.md)
 - [Frontend state and data flow](../frontend/state-and-data-flow.md)
 - [Equity engine](../backend/equity.md)

@@ -84,6 +84,8 @@ async def login_user(
 ) -> Response:
     """Authenticate a user and issue a session cookie.
 
+    A successful login creates an independent, initially empty workspace manager.
+
     Success returns HTTP 200 with an empty body and a Secure, HttpOnly,
     SameSite=Lax cookie. Invalid credentials return HTTP 401.
     Exceeding either the IP or normalized username rate limit returns
@@ -143,14 +145,18 @@ async def logout_user(
     auth_manager: AuthManager,
     session_token: Annotated[str | None, Cookie()] = None,
 ) -> Response:
-    """Revoke the presented session token and delete its cookie.
+    """Revoke the presented authentication token and delete its cookie.
 
-    Returns HTTP 204 even if the cookie is missing or the token is unknown.
-    Other authentication sessions are not revoked.
+    Invalidate all owned workspaces and await their cleanup, including requests
+    for cooperative cancellation of unfinished equity jobs. Revocation wakes
+    active SSE streams. Other logins are unaffected.
+
+    Returns HTTP 204 for missing or unknown tokens, or successful revocation.
+    Cleanup errors may propagate before the cookie deletion response is sent.
     """
 
     if session_token is not None:
-        auth_manager.revoke_session(session_token)
+        await auth_manager.revoke_session(session_token)
 
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
 

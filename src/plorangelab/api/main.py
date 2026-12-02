@@ -1,8 +1,7 @@
 """Initialize the FastAPI application and manage shared resources.
 
-Loads equity engine resources, initializes database and session managers,
-rate limiters, and worker executors, registers API routers and middleware,
-and coordinates background tasks and shutdown.
+Load engine resources, initialize database infrastructure, authentication,
+rate limiters and worker executors, and register routers and middleware.
 """
 
 import asyncio
@@ -18,15 +17,14 @@ from plorangelab.db import create_db_engine, create_session_factory
 from plorangelab.services.auth_session_manager import AuthSessionManager
 from plorangelab.services.password_executor import PasswordExecutor
 from plorangelab.services.rate_limiter import RateLimiter
-from plorangelab.services.session_manager import SessionManager
 
 from .exception_handlers import handle_validation_error
 from .middleware import csrf_protection
 from .routers.equity_sse import router as equity_sse_router
 from .routers.filters import router as filters_router
 from .routers.players import router as players_router
-from .routers.sessions import router as sessions_router
 from .routers.users import router as users_router
+from .routers.workspaces import router as workspaces_router
 
 
 async def cancel_task(task: asyncio.Task[None]) -> None:
@@ -48,31 +46,26 @@ async def lifespan(app: FastAPI):
     """Initialize shared resources and release them on application shutdown.
 
     Startup:
-        Load configuration and precomputed equity engine resources.
+        Load configuration and shared precomputed equity engine resources.
         Create the database engine and session factory.
-        Create the authentication session manager and start its cleanup task.
         Create three authentication rate limiters and start their cleanup tasks.
-        Create the bounded password executor.
-        Create the two-worker equity executor and analysis session manager.
+        Create the bounded password executor and two-worker equity executor.
+        Create the authentication manager and start its cleanup task. Each login
+        creates its own workspace manager using the shared engine resources.
 
     Shutdown:
-        Clear analysis sessions and request cancellation of unfinished jobs.
+        Cancel and await the authentication cleanup task.
+        Close authentication sessions and their workspaces, requesting cancellation
+        of unfinished equity jobs and awaiting tracked workspace cleanup tasks.
         Shut down the equity executor, cancelling queued futures and waiting
         for running workers to finish.
-        Shut down the password executor, cancelling queued operations and
-        waiting for running operations to finish.
-        Cancel and await the rate limiter and authentication cleanup tasks.
-        Dispose of the database engine.
+        Shut down the password executor, then cancel and await rate limiter
+        cleanup tasks. Dispose of the database engine.
 
-    Resources are stored on app.state for use by API handlers. The configured
-    origin allowlist is also stored there for CSRF middleware. Registered
+    Resources and the CSRF origin allowlist are stored on app.state. Registered
     cleanup callbacks also run if startup fails after acquiring resources.
-
-    Notes:
-        Running equity calculations use cooperative cancellation.
-        Authentication sessions and rate limiter buckets are process-local
-        and held in memory for this lifespan. Password processing uses a
-        separate executor shared by registration and login.
+    Authentication sessions, workspaces and rate limiter buckets are process-local.
+    Running equity calculations use cooperative cancellation.
     """
 
     settings = Settings()
@@ -83,10 +76,6 @@ async def lifespan(app: FastAPI):
         stack.push_async_callback(engine.dispose)
 
         db_session_factory = create_session_factory(engine)
-
-        auth_manager = AuthSessionManager()
-        cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
-        stack.push_async_callback(cancel_task, cleanup_task)
 
         registration_limiter = RateLimiter(
             capacity=3,
@@ -122,11 +111,12 @@ async def lifespan(app: FastAPI):
             cancel_futures=True,
         )
 
-        session_manager = SessionManager(resources)
-        stack.callback(session_manager.clear)
+        auth_manager = AuthSessionManager(resources)
+        stack.push_async_callback(auth_manager.close)
+        cleanup_task = asyncio.create_task(auth_manager.cleanup_loop())
+        stack.push_async_callback(cancel_task, cleanup_task)
 
         app.state.db_session_factory = db_session_factory
-        app.state.session_manager = session_manager
         app.state.executor = executor
         app.state.auth_manager = auth_manager
         app.state.allowed_origins = settings.allowed_origins
@@ -147,7 +137,7 @@ app.add_exception_handler(
     handle_validation_error,
 )
 
-app.include_router(sessions_router)
+app.include_router(workspaces_router)
 app.include_router(players_router)
 app.include_router(filters_router)
 app.include_router(equity_sse_router)

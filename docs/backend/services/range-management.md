@@ -313,7 +313,7 @@ For example, when slots `0`, `2`, and `5` are occupied, the input to the engine 
 players = {0: range_0, 2: range_2, 5: range_5}
 ```
 
-The manager passes that mapping, the active street's board, the session-wide PLO mode, and shared ranking resources to `compute_equity()`.
+The manager passes that mapping, the active street's board, the workspace-wide PLO mode, and shared ranking resources to `compute_equity()`.
 
 The method forwards optional Monte Carlo progress callbacks, a cancellation event, and a target margin of error. It delegates sampling, exact enumeration, input validation, and statistics to the [equity engine](../equity.md).
 
@@ -324,7 +324,7 @@ The calculation mode is owned by `RangeManager`. All player ranges are encoded u
 ## Boundaries and current constraints
 
 - **No persistence in this layer.** These classes maintain in-memory state; they do not save range/filter state to a database.
-- **No API or session lifecycle.** HTTP/SSE endpoints, session ownership, and job scheduling are handled by other components.
+- **No API or workspace lifecycle.** HTTP/SSE endpoints, workspace ownership, and job scheduling are handled by other components.
 - **Definition generation is delegated.** Board-dependent definitions come from `plorangelab.filters.generate_filters`; `PlayerRange` installs them and evaluates their expressions, while the filtering service manages selections.
 - **Shared board per street.** Each `StreetState` stores one board shared by all players on that street. `RangeManager` owns all existing street states and selects one active street.
 - **Filter carryover is by range, not by definition.** Later streets start from the parent street's currently selected hands and create their own generated filter trees instead of copying parent definitions.
@@ -338,4 +338,4 @@ The calculation mode is owned by `RangeManager`. All player ranges are encoded u
 - [Equity engine](../equity.md)
 - [Five-card hand ranking](../hand-ranking.md)
 
-[← Services overview](README.md) · [Session and equity jobs](session-and-jobs.md)
+[← Services overview](README.md) · [Workspaces and equity jobs](session-and-jobs.md)

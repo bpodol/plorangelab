@@ -24,7 +24,7 @@ frontend/src/
 
 `App.tsx` coordinates the main application workflows.
 
-It owns the active session ID, board input, PLO mode, and application-level loading and feedback states.
+It owns the active workspace ID, board input, PLO mode, and application-level loading and feedback states.
 
 It connects the state-management hooks to the UI components and handles operations that affect multiple parts of the application.
 
@@ -33,12 +33,12 @@ It connects the state-management hooks to the UI components and handles operatio
 The `api/` directory contains typed clients for backend communication.
 
 - `client.ts` — Shared HTTP request handling and error processing.
-- `sessions.ts` — Session creation, session-wide mode changes, and board updates.
+- `sessions.ts` — Workspace creation, workspace-wide mode changes, and board updates.
 - `players.ts` — Player range requests; PUT returns a complete `PlayerFilterSnapshot`.
 - `filters.ts` — Filter management requests.
 - `equity.ts` — HTTP equity submission/cancellation, SSE subscription, and event types.
 
-The REST clients handle request and response details rather than maintaining React state. The backend requires an allowed browser origin for unsafe requests, including analysis-session creation and equity submission/cancellation. Configure `ALLOWED_ORIGINS` to match the frontend origin (including its scheme and port). See [request origin policy](../api/rest.md#request-origin-policy).
+The REST clients handle request and response details rather than maintaining React state. The backend requires an allowed browser origin for unsafe requests, including workspace creation and equity submission/cancellation. Configure `ALLOWED_ORIGINS` to match the frontend origin (including its scheme and port). See [request origin policy](../api/rest.md#request-origin-policy).
 
 ### State-management hooks
 
@@ -69,20 +69,20 @@ These components receive application state and callbacks through props. They do 
 
 ## Main Workflows
 
-### Session creation
+### Workspace creation
 
-1. `App.tsx` automatically requests a backend session when the application mounts.
-2. The request is sent through the sessions API.
-3. On success, the returned session ID is stored in application state.
-4. Session-dependent hooks use that ID to communicate with the backend.
+1. `App.tsx` automatically attempts to create a backend workspace when the application mounts.
+2. The request is sent through the existing `api/sessions.ts` client.
+3. On success, the returned workspace ID is stored in application state.
+4. Workspace-dependent hooks use that ID to communicate with the backend.
 5. On failure, the application displays an error message and a Retry button.
 
-Session creation, board application, and mode changes maintain separate loading states.
-The session ID is not displayed in the UI.
+Workspace creation, board application, and mode changes maintain separate loading states.
+The workspace ID is not displayed in the UI. Existing frontend identifiers such as `sessionId`, `createSession()` and `api/sessions.ts`, along with `/api/sessions` and `session_id`, retain their legacy names.
 
 ### Game mode selection
 
-New sessions default to PLO4. The game mode selector in `App.tsx` allows switching between PLO4 and PLO5 before player ranges are applied.
+New workspaces default to PLO4. The game mode selector in `App.tsx` allows switching between PLO4 and PLO5 before player ranges are applied.
 
 Changing the selection sends `PUT /api/sessions/{session_id}/mode` through `api/sessions.ts`.
 
@@ -90,7 +90,7 @@ The frontend updates its local mode only after the backend confirms the change. 
 
 While the mode request is pending, the selector and player range inputs are disabled. The selector is also disabled when any player has an applied range or an unfinished range operation.
 
-The backend owns the authoritative session-wide PLO mode. Individual range submissions do not include a separate mode.
+The backend owns the authoritative workspace-wide PLO mode. Individual range submissions do not include a separate mode.
 
 ### Player range management
 
@@ -105,7 +105,7 @@ The frontend maintains editable input state separately from whether a range has 
 ### Filter management
 
 1. A filter operation is invoked through `usePlayerRanges()`.
-2. The hook checks that a session exists and the player is not loading.
+2. The hook checks that a workspace exists and the player is not loading.
 3. The corresponding REST client sends the mutation to the backend.
 4. The backend returns a complete `PlayerFilterSnapshot`.
 5. The hook updates the player's effective hand count and filter snapshot.
@@ -130,7 +130,7 @@ All mutation callbacks are provided by `usePlayerRanges()` through `App.tsx`. Th
 4. When the backend creates a new postflop street, it generates filters for occupied players; selecting a compatible cached street reuses its existing filters.
 5. After a successful response, `App.tsx` passes the six returned player snapshots to `applyBoardSnapshots()`, which updates effective hand counts from `filtered_hands` and current-street filter snapshots together.
 
-Editing the board input alone does not modify the backend session. The frontend does not generate or evaluate the automatic filter expressions.
+Editing the board input alone does not modify the backend workspace. The frontend does not generate or evaluate the automatic filter expressions.
 
 ### Equity calculations
 
@@ -146,15 +146,15 @@ The equity computation itself runs in the backend.
 
 The frontend distinguishes between three kinds of state:
 
-- **Application-level state:** Session ID, board input, confirmed game mode, mode-change loading state, and application feedback, owned by `App.tsx`.
+- **Application-level state:** Workspace ID, board input, confirmed game mode, mode-change loading state, and application feedback, owned by `App.tsx`.
 - **Workflow state:** Player ranges and equity calculation state, managed by dedicated hooks.
 - **Component-local state:** UI-specific values such as the target margin of error input.
 
-The backend remains authoritative for the session-wide PLO mode, applied ranges, board states, filters, and equity computation.
+The backend remains authoritative for the workspace-wide PLO mode, applied ranges, board states, filters, and equity computation.
 
 ## Current Scope
 
-The frontend supports session creation, player range management, board application, and equity calculations.
+The frontend implements workspace creation, player range management, board application, and equity calculations, but these flows now require a valid backend login cookie.
 
 The filter REST client and hook-level mutation operations are implemented. `usePlayerRanges()` maintains filter snapshots using player-range PUT responses, backend filter-mutation responses, and board-change responses.
 
@@ -164,7 +164,9 @@ Filter panels are ordered by their original player slot, independently of the po
 
 The component supports nested filter and group creation, activation toggles, individual node deletion, and bulk deactivation. Filter operations are connected to `usePlayerRanges()` and covered by component tests.
 
-Analysis-session persistence and automatic session-state restoration are not implemented. Backend user registration persists accounts, and login, current-user lookup, and logout are available through the API. Registration and authentication are not integrated into the frontend; analysis endpoints do not yet require authenticated ownership.
+Workspace persistence and automatic state restoration are not implemented. Backend registration persists accounts, and login, current-user lookup and logout are available through the API. Authentication is not integrated into the frontend yet, but all workspace endpoints now require a valid authentication cookie.
+
+Without an existing valid `session_token` cookie, the automatic creation request returns HTTP 401 (assuming the origin is allowed). The current frontend cannot log in or recover authentication itself. Authentication integration is a later change; a workspace created in another login cannot be reused even by the same account. Logout or expiry also terminates active streams.
 
 ## Further Documentation
 

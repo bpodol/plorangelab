@@ -1,12 +1,15 @@
-"""REST endpoints for session creation and community board management.
+"""REST endpoints for workspace creation and community board management.
 
-Session lifecycle operations are delegated to SessionManager,
-while board changes are handled by the session's RangeManager.
+The authenticated login's WorkspaceManager owns workspace lifecycle.
+The workspace's RangeManager handles board and mode changes. Existing
+/api/sessions URLs and the session_id response field are retained for clients.
 """
 
 from fastapi import APIRouter, HTTPException
 
-from ..dependencies import SessionDep, SessionManagerDep, editable_session
+from plorangelab.services.workspace_manager import WorkspaceManagerClosedError
+
+from ..dependencies import WorkspaceDep, WorkspaceManagerDep, editable_workspace
 from ..schemas import (
     BoardRequest,
     BoardResponse,
@@ -22,22 +25,30 @@ router = APIRouter(
 
 
 @router.post("", status_code=201, response_model=SessionResponse)
-def create_session(session_manager: SessionManagerDep):
-    """Create a new session with six initially empty player slots.
+def create_workspace(workspace_manager: WorkspaceManagerDep):
+    """Create a workspace with six initially empty player slots.
 
-    Returns:
-        HTTP 201 with the generated session identifier.
+    Returns HTTP 201 with its identifier in the existing session_id response
+    field. Missing, invalid, or revoked authentication returns HTTP 401.
     """
 
-    session_id = session_manager.create_session()
-    return SessionResponse(session_id=session_id)
+    try:
+        workspace_id = workspace_manager.create_workspace()
+    except WorkspaceManagerClosedError as exc:
+        raise HTTPException(401, "Invalid or expired authentication session") from exc
+    return SessionResponse(session_id=workspace_id)
 
 
 @router.put("/{session_id}/mode", status_code=204)
-def change_mode(request: ModeRequest, session: SessionDep):
-    with editable_session(session):
+def change_mode(request: ModeRequest, workspace: WorkspaceDep):
+    """Change the game mode of an authenticated workspace.
+
+    Workspace mutations are rejected during unfinished equity calculations.
+    """
+
+    with editable_workspace(workspace):
         try:
-            session.manager.change_mode(request.mode)
+            workspace.manager.change_mode(request.mode)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except RuntimeError as exc:
@@ -45,7 +56,7 @@ def change_mode(request: ModeRequest, session: SessionDep):
 
 
 @router.put("/{session_id}/board", response_model=BoardResponse)
-def change_board(request: BoardRequest, session: SessionDep):
+def change_board(request: BoardRequest, workspace: WorkspaceDep):
     """Update or clear the shared community board.
 
     Accepts a board containing 3, 4, or 5 cards in concatenated
@@ -60,14 +71,14 @@ def change_board(request: BoardRequest, session: SessionDep):
         Empty slots are represented by None.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the board change is invalid.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshots = session.manager.change_board(request.board)
+            snapshots = workspace.manager.change_board(request.board)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

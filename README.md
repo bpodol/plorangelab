@@ -6,18 +6,19 @@
 
 PLO RangeLab is a full-stack application built around a custom Python equity engine. It supports weighted hand ranges, multiway equity calculations, and range filtering.
 
-**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented, including origin-based CSRF protection, authentication rate limiting, and bounded password processing. Analysis-session ownership, saved range persistence, and further UI improvements are in progress.
+**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented, including origin-based CSRF protection, authentication rate limiting, and bounded password processing. Authentication-owned analysis workspaces and their lifecycle management are implemented. Frontend authentication integration, saved range persistence, and further UI improvements remain pending.
 
 ## Features
 
-- **PLO4 and PLO5** support for two to six players, with a shared game mode per session.
+- **PLO4 and PLO5** support for two to six players, with a shared game mode per workspace.
 - **Weighted hand ranges** with card-blocker handling.
 - **Exact equity calculations** and adaptive Monte Carlo simulations.
 - **Preflop, flop, turn, and river** calculations.
 - **Interactive range filtering** with nested filter groups, individual activation controls, weighted coverage statistics, and filter management through the frontend.
 - **Board-dependent filter generation** for newly created flop, turn, and river states.
 - **HTTP + Server-Sent Events (SSE)** for equity-job submission, streamed progress/results, and cancellation.
-- **Session-based REST API** for managing player ranges and boards, returning current-street filter snapshots when ranges are added or replaced.
+- **Authenticated workspace REST API** for managing player ranges and boards, returning current-street filter snapshots when ranges are added or replaced.
+- **Workspace isolation** with multiple independent workspaces per authentication session, inactivity expiration, and cleanup on logout or authentication expiration.
 - **User registration** with lowercase username normalization, Argon2id password hashing, and duplicate-username detection.
 - **Backend authentication** with login, logout, current-user lookup, secure session cookies, and expiring in-memory authentication sessions.
 - **Origin-based CSRF protection** for unsafe HTTP requests using a configured allowlist.
@@ -41,16 +42,18 @@ PLO RangeLab is a full-stack application built around a custom Python equity eng
 The application separates its components into:
 
 - **Equity Engine:** Numba-compiled hand evaluation, exact enumeration, and Monte Carlo simulation.
-- **Services:** User registration and authentication, session management, shared street states, automatic filter initialization, player-specific range filtering, and equity job execution.
-- **API:** FastAPI HTTP endpoints for job submission/cancellation and SSE for equity updates, alongside REST routes for user registration, authentication, and session/range/filter management.
+- **Services:** User registration and authentication, workspace management, shared street states, automatic filter initialization, player-specific range filtering, and equity job execution.
+- **API:** FastAPI HTTP endpoints for job submission/cancellation and SSE for equity updates, alongside REST routes for user registration, authentication, and workspace/range/filter management.
 - **Database Infrastructure:** PostgreSQL schema, asynchronous SQLAlchemy engine and session factories, and Alembic-managed migrations.
 - **Frontend:** React interface for interacting with the backend.
 
 Equity calculations and password operations execute in separate dedicated worker pools to avoid blocking the API. Registration and login share a password executor with two workers and at most twelve outstanding operations per process.
 
-FastAPI initializes the asynchronous database engine and session factory at startup. Registration persists accounts to PostgreSQL, and login retrieves them for password verification; connections are opened lazily when needed. Authentication sessions are held in a separate process-local registry with a fixed 24-hour lifetime. Analysis sessions, player ranges, filter states, and equity jobs also remain in memory.
+FastAPI initializes the asynchronous database engine and session factory at startup. Registration persists accounts to PostgreSQL, and login retrieves them for password verification; connections are opened lazily when needed. Authentication sessions are held in a process-local registry with a fixed 24-hour lifetime. Each authentication session owns a separate `WorkspaceManager`, which manages independent analysis workspaces. Player ranges, filter states, and equity jobs remain in memory and are not persisted across application restarts.
 
-Core authentication is available through the backend API only. Analysis endpoints do not yet require authentication or enforce ownership. Origin-based CSRF protection, process-local authentication rate limiting, and bounded password processing are implemented. Do not expose this intermediate implementation publicly until appropriate access controls and deployment safeguards are in place.
+All workspace endpoints require authentication and resolve workspaces only within the current authentication session, including when the same user has multiple logins. Revocation invalidates owned workspaces before asynchronous cleanup requests cooperative cancellation of unfinished equity jobs. SSE streams stop on authentication revocation or expiration; expired authentication sessions are cleaned up on access or during periodic cleanup. Workspace inactivity expiration is checked on lookup and does not expire workspaces with unfinished equity jobs.
+
+Authentication and workspace authorization are implemented in the backend API, but the frontend does not yet provide authentication flows. Existing workspace API paths (`/api/sessions`) and the `session_id` response field are retained for compatibility. Do not expose this intermediate implementation publicly until resource limits and appropriate deployment safeguards are in place.
 
 ## Documentation
 
@@ -128,6 +131,8 @@ npm run dev
 
 Open the local URL printed by Vite.
 
+**Current limitation:** workspace creation and analysis requests now require a valid authentication cookie. The frontend does not yet implement registration or login, so starting both development servers alone does not enable an end-to-end analysis workflow. Use the backend API or automated tests to exercise authenticated workspaces until frontend authentication is integrated.
+
 
 ## Tests and Code Quality
 
@@ -192,10 +197,9 @@ npm run build
 ## Roadmap
 
 - Integrate registration, login, logout, and authentication state into the frontend.
-- Associate application sessions with authenticated users.
 - Implement range serialization and saved range persistence.
 - Add straight draw automatic filter generation.
 - Finalize the MVP interface.
-- Add targeted performance benchmarks and deployment documentation.
+- Add workspace and authentication-session resource limits, targeted performance benchmarks, and deployment documentation.
 
 ---

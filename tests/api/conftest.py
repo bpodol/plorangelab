@@ -9,6 +9,8 @@ from fastapi.testclient import TestClient
 
 from plorangelab.api import main as api_module
 
+from ._helpers import authenticate
+
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
@@ -35,3 +37,9 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     ) as test_client:
         load_resources.assert_called_once_with()
         yield test_client
+
+
+@pytest.fixture
+def authenticated_client(client: TestClient) -> TestClient:
+    authenticate(client)
+    return client

@@ -207,7 +207,7 @@ For a precompiled program, `mode` may be omitted because it is stored in `Compil
 
 The expression evaluator's output is a **selection mask**, while the generator's output is a **definition tree**. Neither is a modified `EncodedRange` or a filter-management state update. The calling layer is responsible for deciding what to do with that selection, including any combination with previously active selections, application of weights, or calculation of coverage.
 
-This keeps the parsing/compilation/evaluation logic independent of filter trees, groups, player sessions, and activation state. Those responsibilities are handled outside `plorangelab.filters`, including by the separate filter-management subsystem.
+This keeps the parsing/compilation/evaluation logic independent of filter trees, groups, workspace state, and activation state. Those responsibilities are handled outside `plorangelab.filters`, including by the separate filter-management subsystem.
 
 ## Design decisions and limitations
 

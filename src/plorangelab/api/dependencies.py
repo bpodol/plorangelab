@@ -1,11 +1,9 @@
-"""Provide FastAPI dependencies and session access guards.
+"""Provide FastAPI dependencies and workspace access guards.
 
-Resolves analysis sessions and authenticated user identities, supplies
-request-scoped database sessions and the shared password executor,
-validates player slot indices, and enforces authentication rate limits.
-
-Mutation guards prevent changes to analysis session state while an
-equity calculation is pending or running.
+Resolve authenticated identities and their owned workspaces, supply request-
+scoped database sessions and shared password processing, validate player
+slots, and enforce authentication rate limits. Workspace mutation guards
+reject changes while equity jobs are unfinished.
 """
 
 from collections.abc import AsyncGenerator, Generator
@@ -17,115 +15,60 @@ from uuid import UUID
 from fastapi import Cookie, Depends, HTTPException, Path, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from plorangelab.services.auth_session_manager import AuthSessionManager
+from plorangelab.services.auth_session_manager import AuthSession, AuthSessionManager
 from plorangelab.services.password_executor import PasswordExecutor
 from plorangelab.services.rate_limiter import RateLimiter
-from plorangelab.services.session_manager import Session, SessionManager
+from plorangelab.services.workspace_manager import Workspace, WorkspaceManager
 
 from .schemas import LoginRequest
 
 PlayerId = Annotated[int, Path(ge=0, le=5)]
 
 
-def get_session_manager(request: Request) -> SessionManager:
-    """Retrieve the shared SessionManager from the FastAPI application state."""
-
-    return request.app.state.session_manager
-
-
-SessionManagerDep = Annotated[
-    SessionManager,
-    Depends(get_session_manager),
-]
-
-
-def get_session(
-    session_id: str,
-    session_manager: SessionManagerDep,
-) -> Session:
-    """Resolve an active session or raise HTTP 404.
-
-    Retrieves the session through SessionManager, which checks
-    expiration and refreshes its last activity timestamp.
-
-    Args:
-        session_id: Session identifier from the request path.
-        session_manager: Application's shared session manager.
-
-    Returns:
-        Active Session instance.
-
-    Raises:
-        HTTPException: 404 if the session is missing or expired.
-    """
-
-    session = session_manager.get_session(session_id)
-
-    if session is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found or expired",
-        )
-
-    return session
-
-
-SessionDep = Annotated[Session, Depends(get_session)]
-
-
 @contextmanager
-def locked_session(session: Session) -> Generator[None]:
-    """Hold a session's lock while accessing its mutable state.
+def locked_workspace(workspace: Workspace) -> Generator[None]:
+    """Hold the workspace lock while accessing mutable state.
 
-    Rechecks whether the session has been closed after acquiring
-    the lock, since deletion may occur after dependency resolution.
-
-    Args:
-        session: Session to protect.
+    Recheck individual closure and owner invalidation after acquiring the lock,
+    since dependency resolution does not guarantee the workspace remains open.
 
     Raises:
-        HTTPException: 404 if the session has been closed.
+        HTTPException: 404 if the workspace or its owner is closed.
 
     Notes:
-        The lock remains held throughout the caller's with block.
-        This guard does not prohibit modifications while an equity
-        calculation is running.
+        The lock is held throughout the caller's with block. This guard does
+        not reject unfinished equity jobs. Use editable_workspace for mutations
+        that must not overlap a calculation.
     """
 
-    with session.lock:
-        # The session may have been deleted after get_session()
+    with workspace.lock:
+        # The workspace may have been deleted after get_workspace()
         # returned, so validate it again while holding its lock.
-        if session.closed:
+        if workspace.closed or workspace.owner_closed.is_set():
             raise HTTPException(
                 status_code=404,
-                detail="Session not found or expired",
+                detail="Workspace not found or expired",
             )
         yield
 
 
 @contextmanager
-def editable_session(session: Session) -> Generator[None]:
-    """Allow session mutations only when no equity job is running.
+def editable_workspace(workspace: Workspace) -> Generator[None]:
+    """Allow workspace mutations only when no equity job is unfinished.
 
-    Acquires the session lock through locked_session(), verifies
-    that the session is open, and rejects modifications while
-    an equity calculation is pending or executing.
-
-    The lock remains held throughout the caller's with block.
-
-    Args:
-        session: Session whose state will be modified.
+    Acquires the lock through locked_workspace() and holds it throughout the
+    caller's with block.
 
     Raises:
-        HTTPException: 404 if the session has been closed.
-        HTTPException: 409 if an equity calculation is unfinished.
+        HTTPException: 404 if the workspace or its owner is closed.
+        HTTPException: 409 if an equity job is pending or executing.
     """
 
-    with locked_session(session):
-        if session.is_job_running():
+    with locked_workspace(workspace):
+        if workspace.is_job_running():
             raise HTTPException(
                 status_code=409,
-                detail="Cannot modify session during equity calculation",
+                detail="Cannot modify workspace during equity calculation",
             )
         yield
 
@@ -159,17 +102,16 @@ AuthManager = Annotated[
 ]
 
 
-async def get_authenticated_user_id(
+async def get_auth_session(
     auth_manager: AuthManager,
     session_token: Annotated[str | None, Cookie()] = None,
-) -> UUID:
-    """Resolve the authenticated user's ID from the session cookie.
+) -> AuthSession:
+    """Resolve the authenticated session from its cookie on the event loop.
 
-    Authentication uses the in-memory session registry without querying
-    the database. Expired sessions are rejected even before periodic cleanup.
+    The in-memory registry validates the token and rejects expired sessions.
 
     Raises:
-        HTTPException: 401 if the cookie is missing or the token is invalid
+        HTTPException: 401 if the cookie is missing or its token is invalid
             or expired.
     """
 
@@ -179,21 +121,60 @@ async def get_authenticated_user_id(
             detail="Authentication required",
         )
 
-    user_id = auth_manager.get_user_id(session_token)
+    session = await auth_manager.get_session(session_token)
 
-    if user_id is None:
+    if session is None:
         raise HTTPException(
             status_code=401,
             detail="Invalid or expired authentication session",
         )
 
-    return user_id
+    return session
 
 
-AuthenticatedUserId = Annotated[
-    UUID,
-    Depends(get_authenticated_user_id),
-]
+AuthSessionDep = Annotated[AuthSession, Depends(get_auth_session)]
+
+
+async def get_authenticated_user_id(session: AuthSessionDep) -> UUID:
+    """Return the user ID from the validated authentication session."""
+
+    return session.user_id
+
+
+AuthenticatedUserId = Annotated[UUID, Depends(get_authenticated_user_id)]
+
+
+def get_workspace_manager(session: AuthSessionDep) -> WorkspaceManager:
+    """Return the workspace manager owned by the authenticated login."""
+
+    return session.workspace_manager
+
+
+WorkspaceManagerDep = Annotated[WorkspaceManager, Depends(get_workspace_manager)]
+
+
+def get_workspace(session_id: str, workspace_manager: WorkspaceManagerDep) -> Workspace:
+    """Resolve a workspace only within the authenticated login's registry.
+
+    The session_id argument retains the existing HTTP path parameter name.
+    This synchronous dependency runs in FastAPI's worker thread pool.
+
+    Raises:
+        HTTPException: 404 if the workspace is unknown, closed or expired.
+    """
+
+    workspace = workspace_manager.get_workspace(session_id)
+
+    if workspace is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Workspace not found or expired",
+        )
+
+    return workspace
+
+
+WorkspaceDep = Annotated[Workspace, Depends(get_workspace)]
 
 
 def get_client_ip(request: Request) -> str:
