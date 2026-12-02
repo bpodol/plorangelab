@@ -1,44 +1,46 @@
-"""HTTP API contracts for session, player range, and board operations."""
+"""HTTP API contracts for workspace, player range, and board operations."""
 
 from time import monotonic
 
 import pytest
 from fastapi.testclient import TestClient
 
-from plorangelab.services import session_manager as session_manager_module
+from plorangelab.services import workspace_manager as workspace_manager_module
 
-from ._helpers import add_player, create_session
+from ._helpers import add_player, create_workspace, get_workspace_manager
+
+pytestmark = pytest.mark.usefixtures("authenticated_client")
 
 
-def test_create_session(client: TestClient) -> None:
-    first = create_session(client)
-    second = create_session(client)
+def test_create_workspace(client: TestClient) -> None:
+    first = create_workspace(client)
+    second = create_workspace(client)
 
     assert first != second
-    sessions = client.app.state.session_manager.sessions
-    assert first in sessions
-    assert second in sessions
-    assert sessions[first].manager is not sessions[second].manager
+    workspaces = get_workspace_manager(client).workspaces
+    assert first in workspaces
+    assert second in workspaces
+    assert workspaces[first].manager is not workspaces[second].manager
 
 
-def test_unknown_and_expired_sessions(client: TestClient) -> None:
-    unknown = client.put("/api/sessions/not-a-session/board", json={"board": None})
+def test_unknown_and_expired_workspaces(client: TestClient) -> None:
+    unknown = client.put("/api/sessions/not-a-workspace/board", json={"board": None})
     assert unknown.status_code == 404
 
-    session_id = create_session(client)
-    sessions = client.app.state.session_manager.sessions
-    sessions[session_id].last_activity = (
-        monotonic() - session_manager_module.SESSION_TTL - 1
+    workspace_id = create_workspace(client)
+    workspaces = get_workspace_manager(client).workspaces
+    workspaces[workspace_id].last_activity = (
+        monotonic() - workspace_manager_module.WORKSPACE_TTL - 1
     )
 
-    expired = client.put(f"/api/sessions/{session_id}/board", json={"board": None})
+    expired = client.put(f"/api/sessions/{workspace_id}/board", json={"board": None})
     assert expired.status_code == 404
-    assert session_id not in sessions
+    assert workspace_id not in workspaces
 
 
 def test_add_and_delete_range(client: TestClient) -> None:
-    session_id = create_session(client)
-    url = f"/api/sessions/{session_id}/players/3"
+    workspace_id = create_workspace(client)
+    url = f"/api/sessions/{workspace_id}/players/3"
 
     added = client.put(
         url,
@@ -52,7 +54,7 @@ def test_add_and_delete_range(client: TestClient) -> None:
         "filters": {},  # No board: no generated filters.
     }
 
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
     assert manager._current_state.ranges[3] is not None
 
     deleted = client.delete(url)
@@ -61,10 +63,10 @@ def test_add_and_delete_range(client: TestClient) -> None:
 
 
 def test_board_updates_and_clearing_persist(client: TestClient) -> None:
-    session_id = create_session(client)
-    add_player(client, session_id, 0, "AsAhQcJd,7s8s9cTc")
-    manager = client.app.state.session_manager.sessions[session_id].manager
-    url = f"/api/sessions/{session_id}/board"
+    workspace_id = create_workspace(client)
+    add_player(client, workspace_id, 0, "AsAhQcJd,7s8s9cTc")
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
+    url = f"/api/sessions/{workspace_id}/board"
 
     changed = client.put(url, json={"board": "AsKd2c"})
     assert changed.status_code == 200
@@ -120,21 +122,21 @@ def test_invalid_http_input_returns_422(
     player_id: str,
     payload: dict,
 ) -> None:
-    session_id = create_session(client)
+    workspace_id = create_workspace(client)
     response = getattr(client, method)(
-        f"/api/sessions/{session_id}/players/{player_id}", json=payload
+        f"/api/sessions/{workspace_id}/players/{player_id}", json=payload
     )
     assert response.status_code == 422
 
 
 def test_change_mode_succeeds_without_players(client: TestClient) -> None:
-    session_id = create_session(client)
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    workspace_id = create_workspace(client)
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
 
     assert manager.mode == 4
 
     response = client.put(
-        f"/api/sessions/{session_id}/mode",
+        f"/api/sessions/{workspace_id}/mode",
         json={"mode": 5},
     )
 
@@ -144,20 +146,20 @@ def test_change_mode_succeeds_without_players(client: TestClient) -> None:
     assert manager._current_state.ranges == [None] * 6
 
     # New ranges must use the updated mode.
-    add_player(client, session_id, 0, "AsAhKdQcJs")
+    add_player(client, workspace_id, 0, "AsAhKdQcJs")
     assert manager._current_state.ranges[0].base_range.hands.shape[1] == 5
 
 
 def test_change_mode_rejects_existing_players(client: TestClient) -> None:
-    session_id = create_session(client)
-    add_player(client, session_id, 0, "AsAhQcJd")
+    workspace_id = create_workspace(client)
+    add_player(client, workspace_id, 0, "AsAhQcJd")
 
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
     original_streets = manager._streets
     original_player = manager._current_state.ranges[0]
 
     response = client.put(
-        f"/api/sessions/{session_id}/mode",
+        f"/api/sessions/{workspace_id}/mode",
         json={"mode": 5},
     )
 
@@ -169,14 +171,14 @@ def test_change_mode_rejects_existing_players(client: TestClient) -> None:
 
 
 def test_change_mode_to_same_mode_is_no_op(client: TestClient) -> None:
-    session_id = create_session(client)
-    add_player(client, session_id, 0, "AsAhQcJd")
+    workspace_id = create_workspace(client)
+    add_player(client, workspace_id, 0, "AsAhQcJd")
 
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
     original_streets = manager._streets
 
     response = client.put(
-        f"/api/sessions/{session_id}/mode",
+        f"/api/sessions/{workspace_id}/mode",
         json={"mode": 4},
     )
 
@@ -198,11 +200,11 @@ def test_invalid_mode_returns_422(
     client: TestClient,
     payload: dict,
 ) -> None:
-    session_id = create_session(client)
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    workspace_id = create_workspace(client)
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
 
     response = client.put(
-        f"/api/sessions/{session_id}/mode",
+        f"/api/sessions/{workspace_id}/mode",
         json=payload,
     )
 
@@ -213,11 +215,11 @@ def test_invalid_mode_returns_422(
 def test_change_mode_preserves_board_without_players(
     client: TestClient,
 ) -> None:
-    session_id = create_session(client)
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    workspace_id = create_workspace(client)
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
 
     board_response = client.put(
-        f"/api/sessions/{session_id}/board",
+        f"/api/sessions/{workspace_id}/board",
         json={"board": "AsKd2c"},
     )
     assert board_response.status_code == 200
@@ -226,7 +228,7 @@ def test_change_mode_preserves_board_without_players(
     original_board = original_state.board
 
     response = client.put(
-        f"/api/sessions/{session_id}/mode",
+        f"/api/sessions/{workspace_id}/mode",
         json={"mode": 5},
     )
 
@@ -239,9 +241,9 @@ def test_change_mode_preserves_board_without_players(
 def test_add_range_on_board_returns_generated_filter_snapshot(
     client: TestClient,
 ) -> None:
-    session_id = create_session(client)
-    board_url = f"/api/sessions/{session_id}/board"
-    range_url = f"/api/sessions/{session_id}/players/0"
+    workspace_id = create_workspace(client)
+    board_url = f"/api/sessions/{workspace_id}/board"
+    range_url = f"/api/sessions/{workspace_id}/players/0"
 
     response = client.put(board_url, json={"board": "2c3d5h"})
     assert response.status_code == 200
@@ -253,8 +255,20 @@ def test_add_range_on_board_returns_generated_filter_snapshot(
     assert snapshot["filtered_hands"] == 2
     assert snapshot["filtered_coverage"] == pytest.approx(1.0)
 
-    manager = client.app.state.session_manager.sessions[session_id].manager
+    manager = get_workspace_manager(client).workspaces[workspace_id].manager
     player = manager._current_state.ranges[0]
     assert player is not None
     assert snapshot["filters"] == player.get_tree()
     assert snapshot["filters"]
+
+
+def test_create_workspace_rejects_invalidated_manager(client: TestClient) -> None:
+    owner = get_workspace_manager(client)
+    owner.request_close()
+
+    # Model the interval after auth resolution but before workspace creation.
+    response = client.post("/api/sessions")
+
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Invalid or expired authentication session"}
+    assert not owner.workspaces

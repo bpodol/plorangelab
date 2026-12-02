@@ -1,18 +1,19 @@
-"""Submit equity jobs over HTTP and stream their results with SSE.
+"""Submit equity jobs for authenticated workspaces and stream results with SSE.
 
-The submission endpoint schedules work in the shared thread pool and returns a
-job ID immediately. A separate endpoint requests cooperative cancellation.
-Clients connect to the job's event stream to receive the latest progress and a
-single terminal result or error.
+The submission endpoint schedules work in the shared thread pool and returns
+a job ID immediately. A separate endpoint requests cooperative cancellation.
+Clients receive the latest progress and terminal results or errors.
 
-Execution and progress belong to EquityJob, not to the SSE connection: a client
-may disconnect and reconnect without interrupting the calculation.
+Execution belongs to EquityJob, not to the SSE connection. Disconnecting
+or reconnecting does not cancel a job, but authentication revocation closes
+owned workspaces and requests cancellation.
 """
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator
 from concurrent.futures import CancelledError
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -20,9 +21,9 @@ from pydantic import ValidationError
 
 from plorangelab.equity import EquityResult, SamplingExhaustedError
 from plorangelab.services.equity_job import EquityJob, start_equity_job
-from plorangelab.services.session_manager import Session
+from plorangelab.services.workspace_manager import Workspace
 
-from ..dependencies import SessionDep, locked_session
+from ..dependencies import AuthSessionDep, WorkspaceDep, locked_workspace
 from ..schemas import (
     EquityDetailsSSE,
     EquityRequest,
@@ -41,14 +42,14 @@ TERMINAL_STATUSES = {"completed", "cancelled", "failed"}
 HEARTBEAT_SECONDS = 15
 
 
-def _get_job(session: Session, job_id: str) -> EquityJob:
-    """Return the session's current job or raise HTTP 404.
+def _get_job(workspace: Workspace, job_id: str) -> EquityJob:
+    """Return the workspace's current job or raise HTTP 404.
 
-    Sessions retain only their current job; older job IDs are not addressable.
-    The lock protects the job lookup against concurrent replacement.
+    Only the current job is addressable. The workspace guard protects lookup
+    against concurrent replacement and checks individual and owner closure.
     """
-    with locked_session(session):
-        job = session.equity_job
+    with locked_workspace(workspace):
+        job = workspace.equity_job
         if job is None or job.job_id != job_id:
             raise HTTPException(404, "Equity job not found")
         return job
@@ -57,29 +58,29 @@ def _get_job(session: Session, job_id: str) -> EquityJob:
 @router.post("", status_code=202, response_model=EquityResponseSSE)
 def submit_equity(
     request: EquityRequest,
-    session: SessionDep,
+    workspace: WorkspaceDep,
     http_request: Request,
 ) -> EquityResponseSSE:
     """Accept an equity calculation and return its ID without waiting.
 
-    Under the session lock, reject overlapping jobs and sessions with fewer
-    than two active players. The calculation continues in the shared executor;
-    HTTP 202 means accepted, not completed. Results arrive through SSE.
+    Under the workspace lock, reject overlapping jobs and fewer than two active
+    players. The calculation runs in the shared executor; HTTP 202 indicates
+    acceptance, not completion. Results arrive through SSE.
     """
-    with locked_session(session):
-        if session.is_job_running():
+    with locked_workspace(workspace):
+        if workspace.is_job_running():
             raise HTTPException(status_code=409, detail="Calculation already running")
 
-        if session.manager.active_player_count < 2:
+        if workspace.manager.active_player_count < 2:
             raise HTTPException(status_code=422, detail="Invalid player count")
 
         job = start_equity_job(
-            manager=session.manager,
+            manager=workspace.manager,
             executor=http_request.app.state.executor,
             target_moe=request.target_moe,
-            on_finished=session.touch,
+            on_finished=workspace.touch,
         )
-        session.equity_job = job
+        workspace.equity_job = job
 
     return EquityResponseSSE(
         status="starting",
@@ -88,17 +89,17 @@ def submit_equity(
 
 
 @router.post("/{job_id}/cancel", status_code=202, response_model=EquityResponseSSE)
-def cancel_equity(job_id: str, session: SessionDep) -> EquityResponseSSE:
-    """Request cooperative cancellation of the session's current job.
+def cancel_equity(job_id: str, workspace: WorkspaceDep) -> EquityResponseSSE:
+    """Request cooperative cancellation of the workspace's current job.
 
-    Setting the cancellation event does not stop the worker immediately. The
-    stream reports the eventual terminal status when the worker has stopped.
+    Setting the cancellation event does not immediately stop the worker. An
+    otherwise authorized stream can report the eventual terminal status.
     """
-    with locked_session(session):
-        job = session.equity_job
+    with locked_workspace(workspace):
+        job = workspace.equity_job
         if job is None or job.job_id != job_id:
             raise HTTPException(404, "Equity job not found")
-        if not session.is_job_running():
+        if not workspace.is_job_running():
             raise HTTPException(409, "No running calculation")
         job.cancel()
 
@@ -108,26 +109,37 @@ def cancel_equity(job_id: str, session: SessionDep) -> EquityResponseSSE:
 @router.get("/{job_id}/events")
 def stream_equity_events(
     job_id: str,
-    session: SessionDep,
+    workspace: WorkspaceDep,
     http_request: Request,
+    auth_session: AuthSessionDep,
 ) -> StreamingResponse:
-    """Stream a job's latest progress and eventual terminal outcome.
+    """Stream a workspace job's latest progress and eventual terminal outcome.
 
-    The stream reads snapshots stored by EquityJob rather than queueing every
-    update. Reconnecting replaces the previous subscriber and immediately reads
-    the latest state; missed intermediate updates are not replayed. Disconnecting
-    or replacing a stream does not cancel the calculation.
+    The stream reads EquityJob snapshots rather than queueing every update.
+    Reconnecting replaces the previous subscriber; missed updates are not replayed.
+    Disconnecting or replacing a stream does not cancel the calculation.
 
-    Events use the default SSE message type (``data: <JSON>``), and the stream
-    closes after emitting one terminal result or error.
+    Authentication is checked before subscription and event emission. Revocation
+    wakes the stream, and the wait is bounded by the remaining authentication
+    lifetime and heartbeat interval. No terminal result is guaranteed after
+    revocation or expiration. Already emitted data cannot be recalled.
+
+    Events use the default SSE message type (``data: <JSON>``). An authorized
+    stream closes after a terminal result or error.
     """
-    job = _get_job(session, job_id)
+    job = _get_job(workspace, job_id)
 
     async def events() -> AsyncIterator[str]:
-        """Bridge worker notifications to the asynchronous response stream."""
+        """Bridge worker notifications and authentication revocation to the SSE stream."""
         loop = asyncio.get_running_loop()
         changed = asyncio.Event()
         last_progress: EquityResult | None = None
+
+        def authorized() -> bool:
+            return (
+                not auth_session.revoked.is_set()
+                and datetime.now(UTC) < auth_session.expires_at
+            )
 
         def wake() -> None:
             # Notifications can arrive outside the event-loop thread; asyncio
@@ -140,7 +152,10 @@ def stream_equity_events(
 
         # Only one stream subscribes at a time. A newer connection wakes the
         # displaced stream so it can notice the replacement and exit.
+        if not authorized():
+            return
         job.subscribe(wake)
+        revocation_task = asyncio.create_task(auth_session.revoked.wait())
 
         try:
             while True:
@@ -148,7 +163,7 @@ def stream_equity_events(
                 # the read, its notification remains set for the next wait.
                 changed.clear()
 
-                if await http_request.is_disconnected():
+                if await http_request.is_disconnected() or not authorized():
                     return
 
                 # A reconnect may have replaced this stream's callback.
@@ -170,6 +185,8 @@ def stream_equity_events(
                             job_id=job.job_id, status=job_status, error=str(exc)
                         )
 
+                        if not authorized():
+                            return
                         yield f"data: {data.model_dump_json()}\n\n"
                         return
 
@@ -180,6 +197,8 @@ def stream_equity_events(
                             error="Job had been cancelled",
                         )
 
+                        if not authorized():
+                            return
                         yield f"data: {data.model_dump_json()}\n\n"
                         return
 
@@ -192,6 +211,8 @@ def stream_equity_events(
                             error="Internal calculation error",
                         )
 
+                        if not authorized():
+                            return
                         yield f"data: {data.model_dump_json()}\n\n"
                         return
 
@@ -204,6 +225,8 @@ def stream_equity_events(
                             details=EquityDetailsSSE.model_validate(result),
                         )
 
+                        if not authorized():
+                            return
                         yield f"data: {data.model_dump_json()}\n\n"
                         return
 
@@ -218,6 +241,8 @@ def stream_equity_events(
                             error="Internal server error",
                         )
 
+                        if not authorized():
+                            return
                         yield f"data: {data.model_dump_json()}\n\n"
                         return
                 else:
@@ -244,11 +269,29 @@ def stream_equity_events(
                             )
 
                         else:
+                            if not authorized():
+                                return
                             yield f"data: {data.model_dump_json()}\n\n"
 
+                remaining = (
+                    auth_session.expires_at - datetime.now(UTC)
+                ).total_seconds()
+                if not authorized():
+                    return
+                notification = asyncio.create_task(changed.wait())
                 try:
-                    await asyncio.wait_for(changed.wait(), timeout=HEARTBEAT_SECONDS)
-                except TimeoutError:
+                    done, _ = await asyncio.wait(
+                        (notification, revocation_task),
+                        timeout=min(HEARTBEAT_SECONDS, max(0.0, remaining)),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    notification.cancel()
+                    await asyncio.gather(notification, return_exceptions=True)
+
+                if not authorized():
+                    return
+                if not done:
                     # SSE comments keep idle connections alive without sending
                     # an application event to the frontend.
                     yield ": heartbeat\n\n"
@@ -256,6 +299,9 @@ def stream_equity_events(
             # unsubscribe() checks callback identity, so an older stream
             # cannot remove the subscriber installed by a reconnect.
             job.unsubscribe(wake)
+
+            revocation_task.cancel()
+            await asyncio.gather(revocation_task, return_exceptions=True)
 
     return StreamingResponse(
         events(),

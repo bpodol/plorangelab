@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from plorangelab.services.range_manager import PlayerFilterSnapshot
 
-from ._helpers import create_session
+from ._helpers import create_workspace, get_workspace_manager
+
+pytestmark = pytest.mark.usefixtures("authenticated_client")
 
 
 @pytest.fixture
@@ -37,16 +39,18 @@ def snapshot() -> PlayerFilterSnapshot:
 
 @pytest.fixture
 def filter_context(client: TestClient):
-    session_id = create_session(client)
-    session = client.app.state.session_manager.get_session(session_id)
-    assert session is not None
-    base_url = f"/api/sessions/{session_id}/players/2"
-    return base_url, session
+    workspace_id = create_workspace(client)
+    workspace = get_workspace_manager(client).get_workspace(workspace_id)
+    assert workspace is not None
+    base_url = f"/api/sessions/{workspace_id}/players/2"
+    return base_url, workspace
 
 
-def mock_operation(monkeypatch, session, name: str, *, result=None, error=None) -> Mock:
+def mock_operation(
+    monkeypatch, workspace, name: str, *, result=None, error=None
+) -> Mock:
     operation = Mock(return_value=result, side_effect=error)
-    monkeypatch.setattr(session.manager, name, operation)
+    monkeypatch.setattr(workspace.manager, name, operation)
     return operation
 
 
@@ -64,8 +68,8 @@ def mock_operation(monkeypatch, session, name: str, *, result=None, error=None) 
 def test_create_filter(
     client, filter_context, monkeypatch, payload, name, path, snapshot
 ):
-    base_url, session = filter_context
-    add_filter = mock_operation(monkeypatch, session, "add_filter", result=snapshot)
+    base_url, workspace = filter_context
+    add_filter = mock_operation(monkeypatch, workspace, "add_filter", result=snapshot)
 
     response = client.post(f"{base_url}/filters", json=payload)
 
@@ -87,8 +91,8 @@ def test_create_filter(
     ],
 )
 def test_create_group(client, filter_context, monkeypatch, payload, path, snapshot):
-    base_url, session = filter_context
-    add_group = mock_operation(monkeypatch, session, "add_group", result=snapshot)
+    base_url, workspace = filter_context
+    add_group = mock_operation(monkeypatch, workspace, "add_group", result=snapshot)
 
     response = client.post(f"{base_url}/groups", json=payload)
 
@@ -100,9 +104,9 @@ def test_create_group(client, filter_context, monkeypatch, payload, path, snapsh
 @pytest.mark.parametrize("resource", ["filters", "groups"])
 @pytest.mark.parametrize("active", [True, False])
 def test_set_active(client, filter_context, monkeypatch, resource, active, snapshot):
-    base_url, session = filter_context
+    base_url, workspace = filter_context
     set_active = mock_operation(
-        monkeypatch, session, "set_filter_active", result=snapshot
+        monkeypatch, workspace, "set_filter_active", result=snapshot
     )
 
     response = client.patch(
@@ -125,9 +129,9 @@ def test_set_active(client, filter_context, monkeypatch, resource, active, snaps
 def test_delete_filter_or_group(
     client, filter_context, monkeypatch, resource, snapshot
 ):
-    base_url, session = filter_context
+    base_url, workspace = filter_context
     delete_filter = mock_operation(
-        monkeypatch, session, "delete_filter", result=snapshot
+        monkeypatch, workspace, "delete_filter", result=snapshot
     )
 
     response = client.delete(
@@ -141,15 +145,15 @@ def test_delete_filter_or_group(
 
 
 def test_clear_filters_only_calls_clear(client, filter_context, monkeypatch, snapshot):
-    base_url, session = filter_context
+    base_url, workspace = filter_context
     clear_filters = mock_operation(
-        monkeypatch, session, "clear_filters", result=snapshot
+        monkeypatch, workspace, "clear_filters", result=snapshot
     )
     delete_filter = mock_operation(
-        monkeypatch, session, "delete_filter", result=snapshot
+        monkeypatch, workspace, "delete_filter", result=snapshot
     )
     set_filter_active = mock_operation(
-        monkeypatch, session, "set_filter_active", result=snapshot
+        monkeypatch, workspace, "set_filter_active", result=snapshot
     )
 
     response = client.post(f"{base_url}/filters/clear")
@@ -179,9 +183,9 @@ def test_invalid_request_body_returns_422(client, filter_context, method, suffix
 @pytest.mark.parametrize("player_id", [-1, 6, "not-an-int"])
 def test_invalid_player_id_returns_422(client, filter_context, player_id):
     base_url, _ = filter_context
-    session_url = base_url.rsplit("/players/", 1)[0]
+    workspace_url = base_url.rsplit("/players/", 1)[0]
     response = client.post(
-        f"{session_url}/players/{player_id}/filters",
+        f"{workspace_url}/players/{player_id}/filters",
         json={"expression": "top_pair"},
     )
     assert response.status_code == 422, response.text
@@ -202,10 +206,10 @@ def test_invalid_player_id_returns_422(client, filter_context, player_id):
 def test_manager_value_error_returns_422(
     client, filter_context, monkeypatch, method, suffix, body, operation_name
 ):
-    base_url, session = filter_context
+    base_url, workspace = filter_context
     operation = mock_operation(
         monkeypatch,
-        session,
+        workspace,
         operation_name,
         error=ValueError("Invalid filter operation"),
     )

@@ -2,27 +2,29 @@
 
 ## Start here
 
-The services layer connects the application's **in-memory session lifecycle**, **player-range state**, **filtering**, **equity computation**, **user registration and authentication**, **rate limiting**, and **bounded password processing**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
+The services layer connects the application's **in-memory workspace lifecycle**, **player-range state**, **filtering**, **equity computation**, **user registration and authentication**, **rate limiting**, and **bounded password processing**. It delegates domain algorithms to the encoder, filter-expression engine, and equity engine.
 
 This page is a **navigation map**: use it to find which component owns a behavior, then follow the subsystem document or source file for details.
 
 ## Service map
 
 ```text
-SessionManager (session_manager.py)
-`-- Session
-    |-- RangeManager (range_manager.py)
-    |   |-- mode: PLO4 | PLO5
-    |   |-- _active_street: Street
-    |   `-- _streets: dict[Street, StreetState]
-    |       `-- StreetState
-    |           |-- board: Board | None
-    |           `-- ranges[0..5]: PlayerRange | None
-    |               `-- PlayerRange (player_range.py)
-    `-- EquityJob | None (equity_job.py)
-        |-- Future
-        |-- cancellation event
-        `-- latest progress + subscriber
+AuthSessionManager (auth_session_manager.py)
+`-- AuthSession (one per login)
+    `-- WorkspaceManager (workspace_manager.py)
+        `-- Workspace
+            |-- RangeManager (range_manager.py)
+            |   |-- mode: PLO4 | PLO5
+            |   |-- _active_street: Street
+            |   `-- _streets: dict[Street, StreetState]
+            |       `-- StreetState
+            |           |-- board: Board | None
+            |           `-- ranges[0..5]: PlayerRange | None
+            |               `-- PlayerRange (player_range.py)
+            `-- EquityJob | None (equity_job.py)
+                |-- Future
+                |-- cancellation event
+                `-- latest progress + subscriber
 
 EquityJob worker --calls--> RangeManager.calculate_equity()
                               `--> equity engine
@@ -45,7 +47,7 @@ PasswordExecutor (password_executor.py)
 `-- dedicated ThreadPoolExecutor + outstanding-job accounting
 ```
 
-Each session owns a `RangeManager`. The session may also reference a job created with `start_equity_job()`. The application caller attaches and coordinates that job; it is **not automatically registered by the job factory**.
+Each workspace owns a `RangeManager`. The workspace may also reference a job created with `start_equity_job()`. The application caller attaches and coordinates that job; it is **not automatically registered by the job factory**.
 
 The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is not owned by the service layer. `PasswordExecutor` owns a separate internal thread pool; the application owns its lifecycle.
 
@@ -58,8 +60,8 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 | Authentication token issuance, expiry, revocation | [Authentication sessions](#authentication-sessions) | [`auth_session_manager.py`](../../../src/plorangelab/services/auth_session_manager.py) |
 | Password job admission, cancellation and shutdown | [Bounded password processing](#bounded-password-processing) | [`password_executor.py`](../../../src/plorangelab/services/password_executor.py) |
 | Token bucket admission and cleanup | [Rate limiting](#rate-limiting) | [`rate_limiter.py`](../../../src/plorangelab/services/rate_limiter.py) |
-| Session creation, inactivity, deletion, cleanup | [Sessions and equity jobs](session-and-jobs.md) | [`session_manager.py`](../../../src/plorangelab/services/session_manager.py) |
-| Job submission, status, cancellation, progress notifications | [Sessions and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
+| Workspace creation, inactivity, deletion, cleanup | [Workspaces and equity jobs](session-and-jobs.md) | [`workspace_manager.py`](../../../src/plorangelab/services/workspace_manager.py) |
+| Job submission, status, cancellation, progress notifications | [Workspaces and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
 | Adding/removing players, changing the shared board, invoking equity | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
 | Flop/turn/river state reuse, range carryover, board blockers | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
 | Generated filter installation, filter groups, activation, weighted coverage, selected ranges | [Range management](range-management.md) | [`player_range.py`](../../../src/plorangelab/services/player_range.py) |
@@ -68,14 +70,14 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 
 A useful investigation path is:
 
-1. **Find the session.** `SessionManager` returns a session with its own `RangeManager`.
+1. **Find the workspace.** Resolve the authentication session, then look up the workspace in its `WorkspaceManager`. Each workspace has its own `RangeManager`.
 2. **Prepare ranges.** `RangeManager` manages the shared PLO mode, all existing street states, and six player slots per street. Each occupied slot holds a `PlayerRange` responsible for that street's current filtered range. New postflop street states install automatically generated filter definitions without activating them.
 3. **Start work.** The caller invokes `start_equity_job()` with a `RangeManager` and an existing executor. The worker calls `RangeManager.calculate_equity()`.
 4. **Compute.** `calculate_equity()` gathers occupied players' current ranges and calls the equity engine.
 5. **Report results.** `EquityJob` retains the latest progress snapshot and notifies one subscriber; its `Future` holds the final result or exception.
-6. **Clean up.** `SessionManager` can expire a session on lookup or delete it explicitly, requesting cancellation for an unfinished associated job.
+6. **Clean up.** `WorkspaceManager` can expire a workspace on lookup or delete it explicitly, requesting cancellation for an unfinished associated job.
 
-The sequence describes the **service-level flow**. Session-job association, API routing, SSE delivery, and executor creation are responsibilities of code outside the two job/session service modules.
+The sequence describes the **service-level flow**. Workspace-job association, API routing, SSE delivery, and executor creation are responsibilities of code outside the workspace and equity-job service modules.
 
 ## User registration
 
@@ -90,7 +92,7 @@ PostgreSQL enforces username uniqueness. Lowercase storage makes registrations t
 
 [`security/passwords.py`](../../../src/plorangelab/security/passwords.py) uses a shared `argon2-cffi` `PasswordHasher` with its default Argon2id parameters. `hash_password()` generates a fresh random salt and returns the entire encoded hash, including algorithm parameters and salt. `verify_password()` returns `True` for a match and `False` for `VerifyMismatchError`; malformed hashes and unexpected verification failures propagate. Passwords are not stripped or case-normalized.
 
-Registration does not authenticate a user, create an authentication session, or associate analysis sessions with an account.
+Registration does not authenticate a user, create an authentication session, or create a workspace.
 
 See [Database infrastructure](../database.md#request-scoped-sessions-and-transaction-ownership) for transaction ownership and [REST API](../../api/rest.md#register-user) for the HTTP contract.
 
@@ -110,31 +112,41 @@ Origin-based CSRF protection is enforced by the [API middleware](../api/README.m
 
 ## Authentication sessions
 
-`AuthSessionManager` owns a separate process-local registry for authenticated user identity. It is distinct from `SessionManager`, which owns analysis state, and from SQLAlchemy database sessions.
+`AuthSessionManager(resources)` owns the process-local registry of authenticated identities and their workspace managers. It is confined to one asyncio event loop. SQLAlchemy database sessions are unrelated.
 
 ```text
 AuthSessionManager
+|-- _cleanup_tasks: set[asyncio.Task[None]]
 `-- _sessions: dict[bytes, AuthSession]
     |-- key: SHA-256 digest of bearer token
     `-- AuthSession (frozen dataclass)
         |-- user_id: UUID
         |-- created_at: UTC datetime
-        `-- expires_at: UTC datetime
+        |-- expires_at: UTC datetime
+        |-- revoked: asyncio.Event
+        `-- workspace_manager: WorkspaceManager
+            `-- independent workspace registry
 ```
 
 | Operation | Contract |
 | --- | --- |
-| `create_session(user_id)` | Generate a token with `secrets.token_urlsafe(32)`, store its SHA-256 digest and session metadata, and return the raw token. |
-| `get_user_id(token)` | Look up its digest; return the user UUID, or `None` if unknown or expired. Remove expired entries encountered during lookup. |
-| `revoke_session(token)` | Remove the matching digest if present; unknown tokens are ignored. |
-| `remove_expired_sessions()` | Remove every entry with `expires_at <= now`. |
+| `create_session(user_id)` | Generate a token with `secrets.token_urlsafe(32)`, store its SHA-256 digest, create an independent workspace manager, and return the raw token. Reject creation after manager closure. |
+| `await get_session(token)` | Return a valid `AuthSession`, or `None` for unknown or expired tokens after normal cleanup. |
+| `await get_user_id(token)` | Convenience wrapper returning the authenticated UUID or `None`. |
+| `await revoke_session(token)` | Invalidate the matching login and await its workspace cleanup; unknown tokens are ignored. |
+| `await remove_expired_sessions()` | Invalidate entries with `expires_at <= now` and await their cleanup tasks. |
 | `cleanup_loop()` | Sleep for `CLEANUP_INTERVAL` (3,600 seconds), remove expired entries, and repeat until cancelled. |
+| `await close()` | Reject new logins, invalidate all remaining sessions, and await outstanding cleanup tasks. |
 
-The fixed lifetime (`SESSION_TTL`) is 24 hours from creation, measured using UTC wall-clock timestamps. Lookups do not refresh it. An expired token is rejected immediately on lookup even if periodic cleanup has not run yet. Multiple sessions may belong to one user; revoking one does not revoke the others.
+The fixed lifetime (`SESSION_TTL`) is 24 hours from creation, measured using UTC wall-clock timestamps. Lookups do not refresh it. Every login owns a separate set of workspaces, including different logins of the same account. Workspace IDs are resolved only within the current login's manager. Authentication lookup does not re-query PostgreSQL.
 
-Only token digests are retained as registry keys. The raw token is returned to the caller for delivery in the authentication cookie and must be treated as a secret. The registry is intended for use from one asyncio event loop; it has no thread synchronization, database persistence, or cross-process coordination. Application restart invalidates existing tokens. FastAPI creates one manager per lifespan, starts its cleanup task, and cancels and awaits that task at shutdown.
+Revocation and expiration cleanup remove the token digest from the registry, set the workspace manager's shared closure event and set `AuthSession.revoked` before yielding to the event loop. `asyncio.to_thread()` then runs workspace cleanup without blocking the event loop on registry or workspace locks. Cleanup tasks are retained in `_cleanup_tasks`, shielded from cancellation of the awaiting request, and removed by a done callback that logs failures. Periodic cleanup and shutdown use `gather(..., return_exceptions=True)` so a failed cleanup does not prevent waiting for the others. A direct revocation or expired-token lookup can still propagate a cleanup failure. Shutdown itself is not shielded against external cancellation.
 
-The manager resolves identity from session metadata; it does not re-query the account, associate analysis sessions with users, or enforce resource ownership. See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses.
+SSE streams observe the revocation event and the fixed expiry deadline directly. Actual removal and cancellation for expired logins occur on authentication lookup or the periodic sweep, not necessarily at the exact expiry instant. Work already admitted may finish before cleanup takes its workspace lock. Equity cancellation is cooperative, not immediate worker termination.
+
+Only token digests are retained as registry keys. The raw token is returned for delivery in the authentication cookie and must be treated as a secret. The registry has no database persistence or cross-process coordination. Application restart invalidates existing tokens and workspaces. FastAPI owns one authentication manager per lifespan, stops its cleanup loop before closing it, and then shuts down the equity executor.
+
+See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses, and [Workspaces and equity jobs](session-and-jobs.md) for locking and workspace lifecycle rules.
 
 ## Rate limiting
 
@@ -175,7 +187,7 @@ These are process-local limits on request-path password jobs, not on database re
 ## Subsystem documents
 
 - **[Range management](range-management.md):** Six player slots, street transitions, filter-tree semantics, weighted coverage, and clone–modify–publish updates.
-- **[Sessions and equity jobs](session-and-jobs.md):** Session expiration and deletion, worker submission, job states, progress/subscribers, cancellation, and synchronization boundaries.
+- **[Workspaces and equity jobs](session-and-jobs.md):** Workspace expiration and deletion, worker submission, job states, progress/subscribers, cancellation, and synchronization boundaries.
 
 ## Domain algorithms used by services
 

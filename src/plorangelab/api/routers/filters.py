@@ -1,9 +1,9 @@
-"""REST endpoints for managing player filters and nested filter groups.
+"""REST endpoints for filters and nested groups in an authenticated workspace.
 
-Supports creating, activating, deactivating, deleting, and retrieving
-filters and groups for a player's active street.
-
-Filter evaluation and state management are delegated to RangeManager.
+Support creating, activating, deactivating, deleting, and retrieving filters
+and groups for a player's active street. RangeManager handles evaluation and
+state management. Requests require a valid authentication cookie and a
+workspace belonging to that login; otherwise return HTTP 401 or 404.
 """
 
 from typing import Annotated
@@ -12,8 +12,8 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..dependencies import (
     PlayerId,
-    SessionDep,
-    editable_session,
+    WorkspaceDep,
+    editable_workspace,
 )
 from ..schemas import (
     FilterCreateRequest,
@@ -34,9 +34,7 @@ router = APIRouter(
 
 @router.post("/filters", status_code=201, response_model=PlayerFilterSnapshotResponse)
 def create_filter(
-    player_id: PlayerId,
-    request: FilterCreateRequest,
-    session: SessionDep,
+    player_id: PlayerId, request: FilterCreateRequest, workspace: WorkspaceDep
 ):
     """Create a filter in the player's active street.
 
@@ -50,15 +48,15 @@ def create_filter(
         HTTP 201 with the updated player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the expression, name, or path is invalid,
             or the target location already contains the name.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.add_filter(
+            snapshot = workspace.manager.add_filter(
                 expression=request.expression,
                 slot_index=player_id,
                 name=request.name,
@@ -72,9 +70,7 @@ def create_filter(
 
 @router.post("/groups", status_code=201, response_model=PlayerFilterSnapshotResponse)
 def create_group(
-    player_id: PlayerId,
-    request: GroupCreateRequest,
-    session: SessionDep,
+    player_id: PlayerId, request: GroupCreateRequest, workspace: WorkspaceDep
 ):
     """Create an empty filter group at the specified path.
 
@@ -85,15 +81,15 @@ def create_group(
         HTTP 201 with the updated player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the group name or path is invalid,
             or the name already exists at the target location.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.add_group(
+            snapshot = workspace.manager.add_group(
                 name=request.name,
                 slot_index=player_id,
                 path=request.path,
@@ -110,7 +106,7 @@ def set_filter_active(
     player_id: PlayerId,
     name: str,
     request: SetActiveRequest,
-    session: SessionDep,
+    workspace: WorkspaceDep,
     path: FilterPath = (),
 ):
     """Activate or deactivate a saved filter or group.
@@ -125,15 +121,15 @@ def set_filter_active(
         HTTP 200 with the updated player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the target does not exist or cannot
             be activated because it matches no hands.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.set_filter_active(
+            snapshot = workspace.manager.set_filter_active(
                 name=name,
                 slot_index=player_id,
                 active=request.active,
@@ -146,7 +142,7 @@ def set_filter_active(
 
 
 @router.post("/filters/clear", response_model=PlayerFilterSnapshotResponse)
-def clear_filters(player_id: PlayerId, session: SessionDep):
+def clear_filters(player_id: PlayerId, workspace: WorkspaceDep):
     """Deactivate all filters and groups in the active street.
 
     Preserves saved filter expressions, groups, and their hierarchy.
@@ -156,14 +152,14 @@ def clear_filters(player_id: PlayerId, session: SessionDep):
         HTTP 200 with the updated player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the player slot is empty.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.clear_filters(player_id)
+            snapshot = workspace.manager.clear_filters(player_id)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -177,7 +173,7 @@ def clear_filters(player_id: PlayerId, session: SessionDep):
 def delete_filter_or_group(
     player_id: PlayerId,
     name: str,
-    session: SessionDep,
+    workspace: WorkspaceDep,
     path: FilterPath = (),
 ):
     """Delete a filter or group from the player's active street.
@@ -191,15 +187,15 @@ def delete_filter_or_group(
         HTTP 200 with the updated player snapshot.
 
     Raises:
-        HTTPException: 404 if the session is missing or expired.
+        HTTPException: 404 if the workspace is missing or expired.
         HTTPException: 409 if an equity calculation is unfinished.
         HTTPException: 422 if the target or its parent path does
             not exist.
     """
 
-    with editable_session(session):
+    with editable_workspace(workspace):
         try:
-            snapshot = session.manager.delete_filter(name, player_id, path)
+            snapshot = workspace.manager.delete_filter(name, player_id, path)
         except ValueError as exc:
             raise HTTPException(422, detail=str(exc)) from exc
 

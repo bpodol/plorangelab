@@ -6,7 +6,7 @@ PLO RangeLab uses PostgreSQL for persistent user accounts and defines a schema f
 
 FastAPI owns the asynchronous engine and session factory. Registration and login use request-scoped database sessions and the user repository to persist and retrieve accounts. Authentication sessions are maintained in memory, not PostgreSQL. Saved-range operations and range serialization are not implemented.
 
-Application sessions, player range states, boards, filter trees, and equity jobs remain in memory. Their lifecycle is described in [Sessions and equity jobs](services/session-and-jobs.md) and [Range management](services/range-management.md).
+Workspaces, player range states, boards, filter trees, and equity jobs remain in memory. Their lifecycle is described in [Workspaces and equity jobs](services/session-and-jobs.md) and [Range management](services/range-management.md).
 
 ## Components and responsibilities
 
@@ -157,7 +157,7 @@ The engine and session factory may be shared by tasks using the same application
 
 Closing a session releases its ORM and transactional resources, rolling back any remaining uncommitted transaction. Disposing of the engine releases idle pooled connections. FastAPI owns engine initialization and disposal through its lifespan. It loads `DATABASE_URL` from application settings, creates the engine and session factory, and exposes the factory through `app.state.db_session_factory`. Startup does not execute a database connectivity check.
 
-A SQLAlchemy session is unrelated to an application analysis session or an authentication session.
+A SQLAlchemy session is unrelated to an analysis workspace or an authentication session.
 
 ### Request-scoped sessions and transaction ownership
 
@@ -380,7 +380,7 @@ Docker must be available on the runner. No separate PostgreSQL service declarati
 ## Key boundaries and current limitations
 
 - **Infrastructure versus business logic:** The `db` package provides schema definitions, database resource factories, and user repositories. Registration and authentication are implemented in the service and API layers; saved-range services are not implemented.
-- **Persistent data versus application state:** The database schema covers users and saved ranges only. Application analysis sessions and active equity jobs remain process-local. Authentication sessions are held in a separate in-memory registry and are not persisted.
+- **Persistent data versus application state:** The database schema covers users and saved ranges only. Analysis workspaces and active equity jobs remain process-local. Authentication sessions own independent in-memory workspace registries and are not persisted.
 - **Schema versus serialization:** `BYTEA` provides binary storage but does not define or validate the format of a saved poker range.
 - **Migrations versus runtime access:** Alembic owns schema evolution; the asynchronous application engine is not responsible for creating tables.
 - **Testing versus development:** Integration tests provision their own PostgreSQL database. They must not fall back to the development URL.

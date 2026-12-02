@@ -1,11 +1,38 @@
 """Shared HTTP/WebSocket test builders; no fixtures or test cases."""
 
+from uuid import UUID, uuid4
+
 from fastapi.testclient import TestClient
 
 from plorangelab.equity import EquityResult
+from plorangelab.services.auth_session_manager import AuthSession
+from plorangelab.services.workspace_manager import WorkspaceManager
 
 
-def create_session(client: TestClient) -> str:
+def authenticate(client: TestClient, user_id: UUID | None = None) -> str:
+    """Create a real login on the application's event loop, without a database."""
+    assert client.portal is not None
+    token = client.portal.call(
+        client.app.state.auth_manager.create_session, user_id or uuid4()
+    )
+    client.cookies.set("session_token", token)
+    return token
+
+
+def get_auth_session(client: TestClient) -> AuthSession:
+    assert client.portal is not None
+    session = client.portal.call(
+        client.app.state.auth_manager.get_session, client.cookies["session_token"]
+    )
+    assert session is not None
+    return session
+
+
+def get_workspace_manager(client: TestClient) -> WorkspaceManager:
+    return get_auth_session(client).workspace_manager
+
+
+def create_workspace(client: TestClient) -> str:
     response = client.post("/api/sessions")
     assert response.status_code == 201
     return response.json()["session_id"]
@@ -13,20 +40,20 @@ def create_session(client: TestClient) -> str:
 
 def add_player(
     client: TestClient,
-    session_id: str,
+    workspace_id: str,
     slot: int,
     hands: str,
 ) -> None:
     response = client.put(
-        f"/api/sessions/{session_id}/players/{slot}",
+        f"/api/sessions/{workspace_id}/players/{slot}",
         json={"hands": hands},
     )
     assert response.status_code == 200, response.text
 
 
-def add_two_players(client: TestClient, session_id: str) -> None:
-    add_player(client, session_id, 0, "AsAhQcJd")
-    add_player(client, session_id, 4, "KsKhTd9c")
+def add_two_players(client: TestClient, workspace_id: str) -> None:
+    add_player(client, workspace_id, 0, "AsAhQcJd")
+    add_player(client, workspace_id, 4, "KsKhTd9c")
 
 
 def equity_result(equities: dict[int, float] | None = None) -> EquityResult:
@@ -57,8 +84,8 @@ def equity_progress() -> EquityResult:
     )
 
 
-def ws_url(session_id: str) -> str:
-    return f"/api/sessions/{session_id}/equity/ws"
+def ws_url(workspace_id: str) -> str:
+    return f"/api/sessions/{workspace_id}/equity/ws"
 
 
 def start_message(mode: int = 4, target_moe: float = 0.002) -> dict:

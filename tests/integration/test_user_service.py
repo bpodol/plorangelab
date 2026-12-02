@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -396,7 +397,7 @@ async def test_login_returns_valid_token_for_normalized_username(
     db_session: AsyncSession,
     password_executor: PasswordExecutor,
 ) -> None:
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     password = " Example_password "
     user = await register_user(
         db_session,
@@ -417,7 +418,7 @@ async def test_login_returns_valid_token_for_normalized_username(
 
     assert isinstance(token, str)
     assert token
-    assert auth_manager.get_user_id(token) == user_id
+    assert await auth_manager.get_user_id(token) == user_id
     assert not db_session.in_transaction()
 
 
@@ -454,7 +455,7 @@ async def test_login_rejects_invalid_credentials_without_creating_session(
         password_executor,
     )
     expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     verify_mock = Mock(wraps=verify_password)
     create_session_mock = Mock(wraps=auth_manager.create_session)
     monkeypatch.setattr(user_service, "verify_password", verify_mock)
@@ -473,7 +474,7 @@ async def test_login_creates_independent_sessions(
     db_session: AsyncSession,
     password_executor: PasswordExecutor,
 ) -> None:
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     first_user = await register_user(
         db_session,
         "first_user",
@@ -510,15 +511,15 @@ async def test_login_creates_independent_sessions(
     )
 
     assert len({first_token, second_token, third_token}) == 3
-    assert auth_manager.get_user_id(first_token) == first_user.id
-    assert auth_manager.get_user_id(second_token) == first_user.id
-    assert auth_manager.get_user_id(third_token) == second_user.id
+    assert await auth_manager.get_user_id(first_token) == first_user.id
+    assert await auth_manager.get_user_id(second_token) == first_user.id
+    assert await auth_manager.get_user_id(third_token) == second_user.id
 
-    auth_manager.revoke_session(first_token)
+    await auth_manager.revoke_session(first_token)
 
-    assert auth_manager.get_user_id(first_token) is None
-    assert auth_manager.get_user_id(second_token) == first_user.id
-    assert auth_manager.get_user_id(third_token) == second_user.id
+    assert await auth_manager.get_user_id(first_token) is None
+    assert await auth_manager.get_user_id(second_token) == first_user.id
+    assert await auth_manager.get_user_id(third_token) == second_user.id
     assert not db_session.in_transaction()
 
 
@@ -530,7 +531,7 @@ async def test_login_verifies_password_off_thread_after_transaction_ends(
     monkeypatch: pytest.MonkeyPatch,
     existing_user: bool,
 ) -> None:
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     password = "example_password"
     user = await register_user(db_session, "existing_user", password, password_executor)
     username = user.username if existing_user else "missing_user"
@@ -576,7 +577,7 @@ async def test_login_verifies_password_off_thread_after_transaction_ends(
                 password,
                 password_executor,
             )
-            assert auth_manager.get_user_id(token) == user_id
+            assert await auth_manager.get_user_id(token) == user_id
         else:
             with pytest.raises(InvalidCredentialsError):
                 await login(
@@ -613,7 +614,7 @@ async def test_login_propagates_database_lookup_failure(
     password_executor: PasswordExecutor,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     error = RuntimeError("User lookup failed")
     original_lookup = user_service.get_user_by_username
     verify_mock = Mock(wraps=verify_password)
@@ -654,7 +655,7 @@ async def test_login_propagates_transaction_completion_failure(
         "example_password",
         password_executor,
     )
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     error = RuntimeError("Commit failed")
     verify_mock = Mock(wraps=verify_password)
     create_session_mock = Mock(wraps=auth_manager.create_session)
@@ -700,7 +701,7 @@ async def test_login_propagates_password_verification_failure(
     )
     username = user.username if existing_user else "missing_user"
     expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     error = RuntimeError("Password verification failed")
     verify_mock = Mock(side_effect=error)
     create_session_mock = Mock(wraps=auth_manager.create_session)
@@ -756,7 +757,7 @@ async def test_login_propagates_executor_overload_without_creating_session(
     )
     username = user.username if existing_user else "missing_user"
     expected_hash = user.password_hash if existing_user else DUMMY_PASSWORD_HASH
-    auth_manager = AuthSessionManager()
+    auth_manager = AuthSessionManager(SimpleNamespace())
     error = PasswordExecutorFullError()
     submit_mock = AsyncMock(side_effect=error)
     create_session_mock = Mock(wraps=auth_manager.create_session)
