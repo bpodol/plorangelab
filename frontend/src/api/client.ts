@@ -1,5 +1,9 @@
+type ApiRequestOptions = RequestInit & {
+  responseType?: 'json' | 'void';
+};
+
 /**
- * Execute an HTTP request and parse its JSON response.
+ * Execute an HTTP request and process its response.
  *
  * Includes credentials by default to support cookie-based
  * authentication. Callers can override this via RequestInit.
@@ -8,14 +12,18 @@
  * string details or combined Pydantic validation messages when
  * available. Falls back to the HTTP status for other errors.
  *
- * Returns undefined for HTTP 204 responses.
+ * Returns undefined for successful HTTP 204 responses or when
+ * responseType is 'void'. Parses JSON for other successful
+ * responses by default.
  *
  * @remarks
  * The generic type T describes the expected response shape but
  * does not validate the received JSON at runtime.
  */
-export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, { credentials: 'include', ...options });
+export async function apiRequest<T>(url: string, options: ApiRequestOptions = {}): Promise<T> {
+  const { responseType = 'json', ...requestOptions } = options;
+
+  const response = await fetch(url, { credentials: 'include', ...requestOptions });
 
   if (!response.ok) {
     const fallback = `API request failed: ${response.status} ${response.statusText}`;
@@ -57,7 +65,7 @@ export async function apiRequest<T>(url: string, options: RequestInit = {}): Pro
     throw new Error(fallback);
   }
 
-  if (response.status === 204) {
+  if (response.status === 204 || responseType === 'void') {
     return undefined as T;
   }
 
