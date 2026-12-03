@@ -32,7 +32,7 @@ It connects the state-management hooks to the UI components and handles operatio
 
 The `api/` directory contains typed clients for backend communication.
 
-- `client.ts` — Shared HTTP request handling, credential inclusion, and error processing.
+- `client.ts` — Shared HTTP request handling, credential inclusion, response parsing, and error processing.
 - `sessions.ts` — Workspace creation, workspace-wide mode changes, and board updates.
 - `players.ts` — Player range requests; PUT returns a complete `PlayerFilterSnapshot`.
 - `filters.ts` — Filter management requests.

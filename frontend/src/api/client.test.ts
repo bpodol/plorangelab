@@ -141,3 +141,60 @@ test('allows callers to override default credentials', async () => {
     credentials: 'omit',
   });
 });
+
+test.each([200, 201])('returns undefined for HTTP %i with responseType void', async (status) => {
+  const mockResponse = {
+    ok: true,
+    status,
+    json: vi.fn(),
+  };
+
+  const mockFetch = vi.fn().mockResolvedValue(mockResponse);
+
+  vi.stubGlobal('fetch', mockFetch);
+
+  const result = await apiRequest<void>('/api/test', {
+    method: 'POST',
+    responseType: 'void',
+  });
+
+  expect(result).toBeUndefined();
+  expect(mockResponse.json).not.toHaveBeenCalled();
+  expect(mockFetch).toHaveBeenCalledWith('/api/test', {
+    method: 'POST',
+    credentials: 'include',
+  });
+});
+
+test('handles HTTP errors when responseType is void', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: vi.fn().mockResolvedValue({
+        detail: 'Invalid credentials',
+      }),
+    }),
+  );
+
+  await expect(
+    apiRequest<void>('/api/test', {
+      responseType: 'void',
+    }),
+  ).rejects.toThrow('Invalid credentials');
+});
+
+test('rejects an empty response when JSON is expected', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockRejectedValue(new SyntaxError('Unexpected end of JSON input')),
+    }),
+  );
+
+  await expect(apiRequest<{ hands: number }>('/api/test')).rejects.toThrow(SyntaxError);
+});
