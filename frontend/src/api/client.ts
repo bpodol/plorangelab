@@ -1,6 +1,9 @@
 /**
  * Execute an HTTP request and parse its JSON response.
  *
+ * Includes credentials by default to support cookie-based
+ * authentication. Callers can override this via RequestInit.
+ *
  * Converts FastAPI error responses into Error messages, using
  * string details or combined Pydantic validation messages when
  * available. Falls back to the HTTP status for other errors.
@@ -12,7 +15,7 @@
  * does not validate the received JSON at runtime.
  */
 export async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, options);
+  const response = await fetch(url, { credentials: 'include', ...options });
 
   if (!response.ok) {
     const fallback = `API request failed: ${response.status} ${response.statusText}`;

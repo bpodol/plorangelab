@@ -213,6 +213,7 @@ All mutations are delegated to `usePlayerRanges()` through callbacks. Creation c
 
 All REST clients call `apiRequest<T>()`, which uses `fetch` and:
 
+- includes credentials by default (`credentials: 'include'`), allowing callers to override this through `RequestInit`;
 - extracts string `detail` messages from FastAPI HTTP errors;
 - joins available `msg` values from FastAPI/Pydantic validation-error arrays;
 - otherwise raises an error containing HTTP status information;
