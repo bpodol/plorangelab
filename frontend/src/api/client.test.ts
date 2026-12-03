@@ -19,7 +19,7 @@ test('returns parsed JSON for a successful response', async () => {
   const result = await apiRequest<{ hands: number }>('/api/test');
 
   expect(result).toEqual({ hands: 100 });
-  expect(mockFetch).toHaveBeenCalledWith('/api/test', {});
+  expect(mockFetch).toHaveBeenCalledWith('/api/test', { credentials: 'include' });
   expect(mockResponse.json).toHaveBeenCalledOnce();
 });
 
@@ -101,4 +101,43 @@ test('returns undefined for 204 without parsing JSON', async () => {
 
   expect(result).toBeUndefined();
   expect(mockResponse.json).not.toHaveBeenCalled();
+});
+
+test('preserves request options while including credentials', async () => {
+  const mockFetch = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 204,
+  });
+
+  vi.stubGlobal('fetch', mockFetch);
+
+  const options: RequestInit = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'testuser' }),
+  };
+
+  await apiRequest<void>('/api/test', options);
+
+  expect(mockFetch).toHaveBeenCalledWith('/api/test', {
+    ...options,
+    credentials: 'include',
+  });
+});
+
+test('allows callers to override default credentials', async () => {
+  const mockFetch = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 204,
+  });
+
+  vi.stubGlobal('fetch', mockFetch);
+
+  await apiRequest<void>('/api/test', {
+    credentials: 'omit',
+  });
+
+  expect(mockFetch).toHaveBeenCalledWith('/api/test', {
+    credentials: 'omit',
+  });
 });
