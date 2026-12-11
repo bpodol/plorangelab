@@ -85,8 +85,8 @@ class RangeResponse(BaseModel):
     hands: int
 
 
-class SessionResponse(BaseModel):
-    session_id: str
+class WorkspaceResponse(BaseModel):
+    workspace_id: str
 
 
 class FilterCreateRequest(BaseModel):

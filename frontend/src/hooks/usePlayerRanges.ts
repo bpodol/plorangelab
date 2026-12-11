@@ -41,19 +41,19 @@ export interface PlayerState {
  * as well as adding, removing, activating, and clearing filters and groups.
  * Synchronizes hand counts and filter snapshots after board changes.
  *
- * @param sessionId - Active backend session ID, or null when absent.
+ * @param workspaceId - Active backend workspace ID, or null when absent.
  * @param mode - PLO variant used when submitting player ranges.
  *
  * @remarks
  * The backend is the source of truth for filter state. Successful filter
  * mutations replace the player's snapshot with the backend response.
- * Filter mutations are skipped when the session is unavailable or the
+ * Filter mutations are skipped when the workspace is unavailable or the
  * player is loading.
  *
  * The hook does not automatically fetch player state from the backend
- * or reset its state when sessionId changes.
+ * or reset its state when workspaceId changes.
  */
-export function usePlayerRanges(sessionId: string | null) {
+export function usePlayerRanges(workspaceId: string | null) {
   const [players, setPlayers] = useState<PlayerState[]>(
     Array.from({ length: 6 }, () => ({
       range: '',
@@ -86,18 +86,18 @@ export function usePlayerRanges(sessionId: string | null) {
    * @param playerId - Zero-based player slot index (0-5).
    *
    * @remarks
-   * Returns immediately when no backend session exists.
+   * Returns immediately when no backend workspace exists.
    * Errors are stored in the player's state rather than rethrown.
    */
   async function handleAddRange(playerId: number) {
-    if (sessionId === null) return;
+    if (workspaceId === null) return;
 
     const player = players[playerId];
 
     updatePlayer(playerId, { isLoading: true, error: null });
 
     try {
-      const snapshot = await addRange(sessionId, playerId, player.range);
+      const snapshot = await addRange(workspaceId, playerId, player.range);
 
       updatePlayer(playerId, {
         numberOfHands: snapshot.base_hands,
@@ -123,16 +123,16 @@ export function usePlayerRanges(sessionId: string | null) {
    * @param playerId - Zero-based player slot index (0-5).
    *
    * @remarks
-   * Returns immediately when no backend session exists.
+   * Returns immediately when no backend workspace exists.
    * Failed deletions preserve the existing range state.
    */
   async function handleDeleteRange(playerId: number) {
-    if (sessionId === null) return;
+    if (workspaceId === null) return;
 
     updatePlayer(playerId, { isLoading: true, error: null });
 
     try {
-      await deleteRange(sessionId, playerId);
+      await deleteRange(workspaceId, playerId);
 
       updatePlayer(playerId, {
         range: '',
@@ -153,24 +153,24 @@ export function usePlayerRanges(sessionId: string | null) {
    * Handles loading, errors, and updates the player's hand count and
    * filter snapshot using the backend response.
    *
-   * Skips execution if no session exists or the player is loading.
+   * Skips execution if no workspace exists or the player is loading.
    * Errors are stored in player state rather than rethrown.
    *
    * @param playerId - Zero-based player slot index (0-5).
-   * @param operation - Async mutation that receives the session ID
+   * @param operation - Async mutation that receives the workspace ID
    *                    and returns an updated player filter snapshot.
    */
   async function runFilterMutation(
     playerId: number,
-    operation: (sessionId: string) => Promise<PlayerFilterSnapshot>,
+    operation: (workspaceId: string) => Promise<PlayerFilterSnapshot>,
   ): Promise<boolean> {
-    if (sessionId === null) return false;
+    if (workspaceId === null) return false;
     if (players[playerId].isLoading) return false;
 
     updatePlayer(playerId, { isLoading: true, error: null });
 
     try {
-      const filterSnapshot = await operation(sessionId);
+      const filterSnapshot = await operation(workspaceId);
 
       updatePlayer(playerId, {
         numberOfHands: filterSnapshot.filtered_hands,
@@ -222,7 +222,7 @@ export function usePlayerRanges(sessionId: string | null) {
    * Sends the filter definition and path to the backend and updates the player's
    * hand count and filter snapshot on success.
    *
-   * Skips the operation if no session exists or the player is loading.
+   * Skips the operation if no workspace exists or the player is loading.
    * API errors are stored in the player's state rather than rethrown.
    *
    * @param playerId - Zero-based player slot index (0-5).
@@ -236,8 +236,8 @@ export function usePlayerRanges(sessionId: string | null) {
     name?: string,
     path?: string[],
   ): Promise<boolean> {
-    return runFilterMutation(playerId, (sessionId) =>
-      createFilter(sessionId, playerId, { expression, name, path }),
+    return runFilterMutation(playerId, (workspaceId) =>
+      createFilter(workspaceId, playerId, { expression, name, path }),
     );
   }
 
@@ -247,7 +247,7 @@ export function usePlayerRanges(sessionId: string | null) {
    * Sends the group definition to the backend and updates the player's
    * hand count and filter snapshot on success.
    *
-   * Skips the operation if no session exists or the player is loading.
+   * Skips the operation if no workspace exists or the player is loading.
    * API errors are stored in the player's state rather than rethrown.
    *
    * @param playerId - Zero-based player slot index (0-5).
@@ -255,8 +255,8 @@ export function usePlayerRanges(sessionId: string | null) {
    * @param path - Optional path to the parent group.
    */
   function addGroup(playerId: number, name: string, path?: string[]): Promise<boolean> {
-    return runFilterMutation(playerId, (sessionId) =>
-      createGroup(sessionId, playerId, { name, path }),
+    return runFilterMutation(playerId, (workspaceId) =>
+      createGroup(workspaceId, playerId, { name, path }),
     );
   }
 
@@ -288,8 +288,8 @@ export function usePlayerRanges(sessionId: string | null) {
 
     if (!node) return Promise.resolve(false);
 
-    return runFilterMutation(playerId, (sessionId) =>
-      setFilterActive(sessionId, playerId, resource, name, !node.active, path),
+    return runFilterMutation(playerId, (workspaceId) =>
+      setFilterActive(workspaceId, playerId, resource, name, !node.active, path),
     );
   }
 
@@ -312,8 +312,8 @@ export function usePlayerRanges(sessionId: string | null) {
     name: string,
     path?: string[],
   ): Promise<boolean> {
-    return runFilterMutation(playerId, (sessionId) =>
-      deleteFilter(sessionId, playerId, resource, name, path),
+    return runFilterMutation(playerId, (workspaceId) =>
+      deleteFilter(workspaceId, playerId, resource, name, path),
     );
   }
 
@@ -329,7 +329,7 @@ export function usePlayerRanges(sessionId: string | null) {
    * @param playerId - Zero-based player slot index (0-5).
    */
   function clearAllFilters(playerId: number): Promise<boolean> {
-    return runFilterMutation(playerId, (sessionId) => clearFilters(sessionId, playerId));
+    return runFilterMutation(playerId, (workspaceId) => clearFilters(workspaceId, playerId));
   }
 
   /**

@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import { apiRequest } from './client';
-import { createSession, changeBoard } from './sessions';
+import { createWorkspace, changeBoard } from './workspaces';
 
 // Replace the real apiRequest with a mock.
 vi.mock('./client', () => ({
@@ -11,13 +11,13 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
-test('creates a session using POST', async () => {
-  const response = { session_id: 'session-123' };
+test('creates a workspace using POST', async () => {
+  const response = { workspace_id: 'workspace-123' };
   vi.mocked(apiRequest).mockResolvedValue(response);
 
-  const result = await createSession();
+  const result = await createWorkspace();
 
-  expect(apiRequest).toHaveBeenCalledWith('/api/sessions', {
+  expect(apiRequest).toHaveBeenCalledWith('/api/workspaces', {
     method: 'POST',
   });
 
@@ -28,9 +28,9 @@ test.each(['AsKd2c', null] as const)('updates the board with value %s', async (b
   const response = { players: [100, 50, 0, 0, 0, 0] };
   vi.mocked(apiRequest).mockResolvedValue(response);
 
-  const result = await changeBoard('session-123', board);
+  const result = await changeBoard('workspace-123', board);
 
-  expect(apiRequest).toHaveBeenCalledWith('/api/sessions/session-123/board', {
+  expect(apiRequest).toHaveBeenCalledWith('/api/workspaces/workspace-123/board', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -42,8 +42,8 @@ test.each(['AsKd2c', null] as const)('updates the board with value %s', async (b
 });
 
 test.each([
-  ['createSession', () => createSession()],
-  ['changeBoard', () => changeBoard('session-123', 'AsKd2c')],
+  ['createWorkspace', () => createWorkspace()],
+  ['changeBoard', () => changeBoard('workspace-123', 'AsKd2c')],
 ])('%s propagates API errors', async (_name, operation) => {
   const error = new Error('API request failed: 422 Unprocessable Entity');
 

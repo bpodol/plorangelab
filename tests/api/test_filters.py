@@ -42,7 +42,7 @@ def filter_context(client: TestClient):
     workspace_id = create_workspace(client)
     workspace = get_workspace_manager(client).get_workspace(workspace_id)
     assert workspace is not None
-    base_url = f"/api/sessions/{workspace_id}/players/2"
+    base_url = f"/api/workspaces/{workspace_id}/players/2"
     return base_url, workspace
 
 

@@ -19,7 +19,7 @@ This page is the **entry point for investigating the backend codebase**. It maps
 | Password work admission, cancellation and shutdown | [Bounded password processing](services/README.md#bounded-password-processing) |
 | Database schema, asynchronous connectivity, migrations, and integration testing | [Database infrastructure](database.md) |
 | Player slots, board transitions, per-street ranges, filter trees, and weighted coverage | [Range management](services/range-management.md) |
-| Workspace expiry, equity job status, worker execution, progress, and cancellation | [Workspaces and equity jobs](services/session-and-jobs.md) |
+| Workspace expiry, equity job status, worker execution, progress, and cancellation | [Workspaces and equity jobs](services/workspace-and-jobs.md) |
 | Card IDs, board masks, `EncodedRange`, weighted ranges, and percentage-based ranges | [Card and range encoding](encoding.md) |
 | Filter expression grammar, compilation, Boolean hand selections, and board-dependent filter definition generation | [Filter expression engine](filter-engine.md) |
 | Five-card strength scores, ranking tables, and combinatorial lookup | [Five-card hand ranking](hand-ranking.md) |
@@ -136,7 +136,7 @@ For the detailed request paths and lock boundaries, see [API architecture](api/R
 | A request returns HTTP 401, 404, 409, or 422 | [API architecture](api/README.md), then [REST API contract](../api/rest.md) |
 | An SSE stream disconnects, reconnects, or reports unexpected status | [Equity SSE protocol](../api/sse.md), then [API architecture](api/README.md) |
 | A login fails or an authentication token expires | [User login](services/README.md#user-login) and [Authentication sessions](services/README.md#authentication-sessions) |
-| A workspace expires or a calculation does not stop immediately | [Workspaces and equity jobs](services/session-and-jobs.md) |
+| A workspace expires or a calculation does not stop immediately | [Workspaces and equity jobs](services/workspace-and-jobs.md) |
 | A board change regenerates filters, reuses cached filters, or changes the range size | [Range management](services/range-management.md) |
 | A filter expression or generated definition matches unexpected hands | [Filter expression engine](filter-engine.md) |
 | Filter activation or coverage is surprising | [Range management](services/range-management.md) |

@@ -75,9 +75,9 @@ test('submits the target MOE using the backend snake_case request contract', asy
   const response = { status: 'starting' as const, job_id: 'job-123' };
   vi.mocked(apiRequest).mockResolvedValue(response);
 
-  await expect(submitEquityCalculation('session-1', 0.0015)).resolves.toEqual(response);
+  await expect(submitEquityCalculation('workspace-1', 0.0015)).resolves.toEqual(response);
 
-  expect(apiRequest).toHaveBeenCalledExactlyOnceWith('/api/sessions/session-1/equity', {
+  expect(apiRequest).toHaveBeenCalledExactlyOnceWith('/api/workspaces/workspace-1/equity', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_moe: 0.0015 }),
@@ -88,10 +88,10 @@ test('requests cooperative cancellation through a separate HTTP POST', async () 
   const response = { status: 'cancelling' as const, job_id: 'job-123' };
   vi.mocked(apiRequest).mockResolvedValue(response);
 
-  await expect(cancelEquityCalculation('session-1', 'job-123')).resolves.toEqual(response);
+  await expect(cancelEquityCalculation('workspace-1', 'job-123')).resolves.toEqual(response);
 
   expect(apiRequest).toHaveBeenCalledExactlyOnceWith(
-    '/api/sessions/session-1/equity/job-123/cancel',
+    '/api/workspaces/workspace-1/equity/job-123/cancel',
     { method: 'POST' },
   );
 });
@@ -106,7 +106,7 @@ test('opens the job-specific SSE stream only after submission succeeds', async (
 
   const onUpdate = vi.fn();
   const onStreamError = vi.fn();
-  const starting = startEquityStream('session-1', 0.0015, onUpdate, onStreamError);
+  const starting = startEquityStream('workspace-1', 0.0015, onUpdate, onStreamError);
 
   expect(FakeEventSource.instances).toHaveLength(0);
 
@@ -115,14 +115,16 @@ test('opens the job-specific SSE stream only after submission succeeds', async (
 
   expect(jobId).toBe('job-123');
   expect(source).toBe(FakeEventSource.instances[0]);
-  expect(FakeEventSource.instances[0].url).toBe('/api/sessions/session-1/equity/job-123/events');
+  expect(FakeEventSource.instances[0].url).toBe(
+    '/api/workspaces/workspace-1/equity/job-123/events',
+  );
   expect(onUpdate).not.toHaveBeenCalled();
 });
 
 test('does not open a stream if the submission request fails', async () => {
   vi.mocked(apiRequest).mockRejectedValue(new Error('Submission rejected'));
 
-  await expect(startEquityStream('session-1', 0.0015, vi.fn(), vi.fn())).rejects.toThrow(
+  await expect(startEquityStream('workspace-1', 0.0015, vi.fn(), vi.fn())).rejects.toThrow(
     'Submission rejected',
   );
   expect(FakeEventSource.instances).toHaveLength(0);
@@ -132,7 +134,7 @@ test('forwards parsed progress snapshots without closing the stream', async () =
   vi.mocked(apiRequest).mockResolvedValue({ status: 'starting', job_id: 'job-123' });
   const onUpdate = vi.fn();
   const onStreamError = vi.fn();
-  await startEquityStream('session-1', 0.0015, onUpdate, onStreamError);
+  await startEquityStream('workspace-1', 0.0015, onUpdate, onStreamError);
   const source = FakeEventSource.instances[0];
 
   source.emitMessage(progress);
@@ -148,7 +150,7 @@ test.each(['completed', 'cancelled', 'failed'] as const)(
     vi.mocked(apiRequest).mockResolvedValue({ status: 'starting', job_id: 'job-123' });
     const onUpdate = vi.fn();
     const onStreamError = vi.fn();
-    await startEquityStream('session-1', 0.0015, onUpdate, onStreamError);
+    await startEquityStream('workspace-1', 0.0015, onUpdate, onStreamError);
     const source = FakeEventSource.instances[0];
     const terminal: EquityStreamEvent = {
       job_id: 'job-123',
@@ -169,7 +171,7 @@ test('closes the stream and reports malformed SSE JSON to its consumer', async (
   vi.mocked(apiRequest).mockResolvedValue({ status: 'starting', job_id: 'job-123' });
   const onUpdate = vi.fn();
   const onStreamError = vi.fn();
-  await startEquityStream('session-1', 0.0015, onUpdate, onStreamError);
+  await startEquityStream('workspace-1', 0.0015, onUpdate, onStreamError);
   const source = FakeEventSource.instances[0];
 
   source.emitRaw('{invalid-json');
@@ -187,7 +189,7 @@ test('allows EventSource to reconnect after a temporary connection failure', asy
   vi.mocked(apiRequest).mockResolvedValue({ status: 'starting', job_id: 'job-123' });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const onStreamError = vi.fn();
-  await startEquityStream('session-1', 0.0015, vi.fn(), onStreamError);
+  await startEquityStream('workspace-1', 0.0015, vi.fn(), onStreamError);
   const source = FakeEventSource.instances[0];
 
   source.emitError(FakeEventSource.CONNECTING);
@@ -199,7 +201,7 @@ test('allows EventSource to reconnect after a temporary connection failure', asy
 test('reports permanently closed SSE connections for cancellation and cleanup', async () => {
   vi.mocked(apiRequest).mockResolvedValue({ status: 'starting', job_id: 'job-123' });
   const onStreamError = vi.fn();
-  await startEquityStream('session-1', 0.0015, vi.fn(), onStreamError);
+  await startEquityStream('workspace-1', 0.0015, vi.fn(), onStreamError);
   const source = FakeEventSource.instances[0];
 
   source.emitError(FakeEventSource.CLOSED);

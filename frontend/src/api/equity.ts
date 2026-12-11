@@ -26,10 +26,10 @@ export interface EquityStreamEvent {
 }
 
 export function submitEquityCalculation(
-  sessionId: string,
+  workspaceId: string,
   targetMOE: number,
 ): Promise<EquityResponse> {
-  return apiRequest<EquityResponse>(`/api/sessions/${sessionId}/equity`, {
+  return apiRequest<EquityResponse>(`/api/workspaces/${workspaceId}/equity`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -40,8 +40,11 @@ export function submitEquityCalculation(
   });
 }
 
-export function cancelEquityCalculation(sessionId: string, jobId: string): Promise<EquityResponse> {
-  return apiRequest<EquityResponse>(`/api/sessions/${sessionId}/equity/${jobId}/cancel`, {
+export function cancelEquityCalculation(
+  workspaceId: string,
+  jobId: string,
+): Promise<EquityResponse> {
+  return apiRequest<EquityResponse>(`/api/workspaces/${workspaceId}/equity/${jobId}/cancel`, {
     method: 'POST',
   });
 }
@@ -54,25 +57,25 @@ export function cancelEquityCalculation(sessionId: string, jobId: string): Promi
  *
  * The stream closes when a terminal result is received.
  *
- * @param sessionId - Active backend session ID.
+ * @param workspaceId - Active backend workspace ID.
  * @param targetMOE - Requested margin of error.
  * @param onUpdate - Callback invoked for each progress or terminal event.
  * @param onStreamError - Reports unrecoverable connection or message parsing errors.
  * @returns The job ID and EventSource instance for lifecycle management.
  */
 export async function startEquityStream(
-  sessionId: string,
+  workspaceId: string,
   targetMOE: number,
   onUpdate: (message: EquityStreamEvent) => void,
   onStreamError: (error: Error, jobId: string, source: EventSource) => void,
 ): Promise<{ jobId: string; source: EventSource }> {
   // Submit the calculation. The backend responds with HTTP 202
   // and a job ID without waiting for the calculation to finish.
-  const response = await submitEquityCalculation(sessionId, targetMOE);
+  const response = await submitEquityCalculation(workspaceId, targetMOE);
   const jobId = response.job_id;
 
   // Establish an SSE connection to the existing calculation.
-  const source = new EventSource(`/api/sessions/${sessionId}/equity/${jobId}/events`);
+  const source = new EventSource(`/api/workspaces/${workspaceId}/equity/${jobId}/events`);
 
   source.onmessage = (event: MessageEvent<string>) => {
     let message: EquityStreamEvent;

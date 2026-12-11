@@ -14,8 +14,8 @@ export interface CreateGroupRequest {
   path?: string[];
 }
 
-function baseUrl(sessionId: string, playerId: number): string {
-  return `/api/sessions/${sessionId}/players/${playerId}`;
+function baseUrl(workspaceId: string, playerId: number): string {
+  return `/api/workspaces/${workspaceId}/players/${playerId}`;
 }
 
 /**
@@ -29,13 +29,13 @@ function baseUrl(sessionId: string, playerId: number): string {
  * @param path - Ordered parent group names, from root to parent.
  */
 function nodeUrl(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   resource: FilterResource,
   name: string,
   path: string[] = [],
 ): string {
-  const url = `${baseUrl(sessionId, playerId)}/${resource}/${encodeURIComponent(name)}`;
+  const url = `${baseUrl(workspaceId, playerId)}/${resource}/${encodeURIComponent(name)}`;
 
   if (path.length === 0) return url;
 
@@ -56,11 +56,11 @@ function nodeUrl(
  * weighted filter coverage, and the complete filter tree.
  */
 export function createFilter(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   request: CreateFilterRequest,
 ): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(sessionId, playerId)}/filters`, {
+  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(workspaceId, playerId)}/filters`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -77,11 +77,11 @@ export function createFilter(
  * weighted filter coverage, and the complete filter tree.
  */
 export function createGroup(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   request: CreateGroupRequest,
 ): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(sessionId, playerId)}/groups`, {
+  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(workspaceId, playerId)}/groups`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
@@ -103,14 +103,14 @@ export function createGroup(
  * weighted filter coverage, and the complete filter tree.
  */
 export function setFilterActive(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   resource: FilterResource,
   name: string,
   active: boolean,
   path: string[] = [],
 ): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(nodeUrl(sessionId, playerId, resource, name, path), {
+  return apiRequest<PlayerFilterSnapshot>(nodeUrl(workspaceId, playerId, resource, name, path), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ active }),
@@ -129,13 +129,13 @@ export function setFilterActive(
  * weighted filter coverage, and the complete filter tree.
  */
 export function deleteFilter(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   resource: FilterResource,
   name: string,
   path: string[] = [],
 ): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(nodeUrl(sessionId, playerId, resource, name, path), {
+  return apiRequest<PlayerFilterSnapshot>(nodeUrl(workspaceId, playerId, resource, name, path), {
     method: 'DELETE',
   });
 }
@@ -149,8 +149,8 @@ export function deleteFilter(
  * @returns Updated player snapshot containing hand counts,
  * weighted filter coverage, and the complete filter tree.
  */
-export function clearFilters(sessionId: string, playerId: number): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(sessionId, playerId)}/filters/clear`, {
+export function clearFilters(workspaceId: string, playerId: number): Promise<PlayerFilterSnapshot> {
+  return apiRequest<PlayerFilterSnapshot>(`${baseUrl(workspaceId, playerId)}/filters/clear`, {
     method: 'POST',
   });
 }

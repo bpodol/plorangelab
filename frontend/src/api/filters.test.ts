@@ -10,14 +10,14 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
-const base = '/api/sessions/session-123/players/2';
+const base = '/api/workspaces/workspace-123/players/2';
 
 test('creates filters and groups', async () => {
   vi.mocked(apiRequest)
     .mockResolvedValueOnce({ coverage: 0.3 })
     .mockResolvedValueOnce({ name: 'Draws', path: [] });
 
-  await createFilter('session-123', 2, {
+  await createFilter('workspace-123', 2, {
     expression: 'FD',
     name: 'Flush Draw',
     path: ['Draws'],
@@ -33,7 +33,7 @@ test('creates filters and groups', async () => {
     }),
   });
 
-  await createGroup('session-123', 2, { name: 'Draws' });
+  await createGroup('workspace-123', 2, { name: 'Draws' });
 
   expect(apiRequest).toHaveBeenNthCalledWith(2, `${base}/groups`, {
     method: 'POST',
@@ -47,7 +47,7 @@ test.each(['filters', 'groups'] as const)('activates and deletes %s', async (res
 
   const url = `${base}/${resource}/FD?path=Draws`;
 
-  await setFilterActive('session-123', 2, resource, 'FD', true, ['Draws']);
+  await setFilterActive('workspace-123', 2, resource, 'FD', true, ['Draws']);
 
   expect(apiRequest).toHaveBeenNthCalledWith(1, url, {
     method: 'PATCH',
@@ -55,7 +55,7 @@ test.each(['filters', 'groups'] as const)('activates and deletes %s', async (res
     body: JSON.stringify({ active: true }),
   });
 
-  await deleteFilter('session-123', 2, resource, 'FD', ['Draws']);
+  await deleteFilter('workspace-123', 2, resource, 'FD', ['Draws']);
 
   expect(apiRequest).toHaveBeenNthCalledWith(2, url, {
     method: 'DELETE',
@@ -65,7 +65,7 @@ test.each(['filters', 'groups'] as const)('activates and deletes %s', async (res
 test('clears filters', async () => {
   vi.mocked(apiRequest).mockResolvedValue({ coverage: 1 });
 
-  const result = await clearFilters('session-123', 2);
+  const result = await clearFilters('workspace-123', 2);
 
   expect(apiRequest).toHaveBeenCalledWith(`${base}/filters/clear`, { method: 'POST' });
 
@@ -77,5 +77,5 @@ test('propagates API errors', async () => {
 
   vi.mocked(apiRequest).mockRejectedValue(error);
 
-  await expect(clearFilters('session-123', 2)).rejects.toBe(error);
+  await expect(clearFilters('workspace-123', 2)).rejects.toBe(error);
 });

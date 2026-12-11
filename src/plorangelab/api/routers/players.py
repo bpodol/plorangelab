@@ -16,7 +16,7 @@ from ..dependencies import (
 from ..schemas import PlayerFilterSnapshotResponse, RangeRequest
 
 router = APIRouter(
-    prefix="/api/sessions/{session_id}/players",
+    prefix="/api/workspaces/{workspace_id}/players",
     tags=["players"],
 )
 

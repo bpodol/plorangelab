@@ -4,12 +4,12 @@ import { beforeEach, expect, test, vi } from 'vitest';
 
 import App from './App';
 import type { PlayerFilterSnapshot } from './types';
-import { createSession, changeBoard, changeMode } from './api/sessions';
+import { createWorkspace, changeBoard, changeMode } from './api/workspaces';
 import { addRange, deleteRange } from './api/players';
 import { useEquitySSE } from './hooks/useEquitySSE';
 
-vi.mock('./api/sessions', () => ({
-  createSession: vi.fn(),
+vi.mock('./api/workspaces', () => ({
+  createWorkspace: vi.fn(),
   changeBoard: vi.fn(),
   changeMode: vi.fn(),
 }));
@@ -53,13 +53,13 @@ function makeRangeSnapshot(
   };
 }
 
-test('automatically creates a session on mount', async () => {
-  let resolveSession!: (value: { session_id: string }) => void;
+test('automatically creates a workspace on mount', async () => {
+  let resolveWorkspace!: (value: { workspace_id: string }) => void;
 
-  vi.mocked(createSession).mockImplementation(
+  vi.mocked(createWorkspace).mockImplementation(
     () =>
-      new Promise<{ session_id: string }>((resolve) => {
-        resolveSession = resolve;
+      new Promise<{ workspace_id: string }>((resolve) => {
+        resolveWorkspace = resolve;
       }),
   );
 
@@ -67,20 +67,20 @@ test('automatically creates a session on mount', async () => {
 
   expect(screen.getByRole('heading', { name: 'PLO RangeLab' })).toBeInTheDocument();
   expect(screen.getAllByRole('textbox', { name: /^Player [1-6]$/ })).toHaveLength(6);
-  expect(createSession).toHaveBeenCalledOnce();
+  expect(createWorkspace).toHaveBeenCalledOnce();
 
   const modeSelector = screen.getByRole('combobox', { name: 'Game mode' });
   expect(modeSelector).toHaveValue('4');
   expect(modeSelector).toBeDisabled();
   expect(changeMode).not.toHaveBeenCalled();
 
-  // Session-dependent actions must remain disabled until initialization finishes.
+  // Workspace-dependent actions must remain disabled until initialization finishes.
   expect(screen.getByRole('button', { name: /apply board/i })).toBeDisabled();
   expect(screen.getByRole('button', { name: /calculate equity/i })).toBeDisabled();
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 
   await act(async () => {
-    resolveSession({ session_id: 'session-123' });
+    resolveWorkspace({ workspace_id: 'workspace-123' });
   });
 
   await waitFor(() => {
@@ -89,28 +89,28 @@ test('automatically creates a session on mount', async () => {
 
   expect(screen.getByRole('button', { name: /apply board/i })).toBeEnabled();
   expect(modeSelector).toBeEnabled();
-  expect(screen.queryByText(/Session:/i)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Workspace:/i)).not.toBeInTheDocument();
 });
 
-test('passes the session to the equity hook and delegates calculation requests', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+test('passes the workspace to the equity hook and delegates calculation requests', async () => {
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
   const user = userEvent.setup();
 
   render(<App />);
 
   await waitFor(() => {
-    expect(useEquitySSE).toHaveBeenLastCalledWith('session-123');
+    expect(useEquitySSE).toHaveBeenLastCalledWith('workspace-123');
     expect(screen.getByRole('button', { name: /calculate equity/i })).toBeEnabled();
   });
 
-  expect(createSession).toHaveBeenCalledOnce();
+  expect(createWorkspace).toHaveBeenCalledOnce();
   await user.click(screen.getByRole('button', { name: /calculate equity/i }));
   expect(startEquity).toHaveBeenCalledExactlyOnceWith(0.0015);
 });
 
 test('updates hand counts and shows loading state while applying the board', async () => {
-  vi.mocked(createSession).mockResolvedValue({
-    session_id: 'session-123',
+  vi.mocked(createWorkspace).mockResolvedValue({
+    workspace_id: 'workspace-123',
   });
 
   const boardResponse: Awaited<ReturnType<typeof changeBoard>> = {
@@ -163,7 +163,7 @@ test('updates hand counts and shows loading state while applying the board', asy
 
   await user.click(screen.getByRole('button', { name: 'Apply Board' }));
 
-  expect(changeBoard).toHaveBeenCalledWith('session-123', 'AsKd2c');
+  expect(changeBoard).toHaveBeenCalledWith('workspace-123', 'AsKd2c');
   expect(screen.getByRole('button', { name: 'Applying...' })).toBeDisabled();
 
   await act(async () => {
@@ -176,8 +176,8 @@ test('updates hand counts and shows loading state while applying the board', asy
 });
 
 test('adds and deletes a player range through the UI', async () => {
-  vi.mocked(createSession).mockResolvedValue({
-    session_id: 'session-123',
+  vi.mocked(createWorkspace).mockResolvedValue({
+    workspace_id: 'workspace-123',
   });
 
   vi.mocked(addRange).mockResolvedValue(makeRangeSnapshot(1));
@@ -198,7 +198,7 @@ test('adds and deletes a player range through the UI', async () => {
 
   await user.click(screen.getAllByRole('button', { name: /add range/i })[0]);
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 0, 'AsAhQcJd');
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 0, 'AsAhQcJd');
 
   expect(await screen.findByText('Hands: 1')).toBeInTheDocument();
   expect(modeSelector).toBeDisabled();
@@ -210,11 +210,11 @@ test('adds and deletes a player range through the UI', async () => {
     expect(modeSelector).toBeEnabled();
   });
 
-  expect(deleteRange).toHaveBeenCalledWith('session-123', 0);
+  expect(deleteRange).toHaveBeenCalledWith('workspace-123', 0);
 });
 
 test('shows auto-generated filter groups when adding a range on an active board', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
   vi.mocked(changeBoard).mockResolvedValue({ players: [null, null, null, null, null, null] });
   vi.mocked(addRange).mockResolvedValue(
     makeRangeSnapshot(2, {
@@ -245,20 +245,20 @@ test('shows auto-generated filter groups when adding a range on an active board'
   await user.type(screen.getByRole('textbox', { name: 'Board' }), 'AsKd2c');
   await user.click(screen.getByRole('button', { name: 'Apply Board' }));
   await waitFor(() => {
-    expect(changeBoard).toHaveBeenCalledWith('session-123', 'AsKd2c');
+    expect(changeBoard).toHaveBeenCalledWith('workspace-123', 'AsKd2c');
   });
 
   await user.type(screen.getByRole('textbox', { name: 'Player 1' }), 'QsQhJcTc,9s9h8d8c');
   await user.click(screen.getAllByRole('button', { name: /add range/i })[0]);
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 0, 'QsQhJcTc,9s9h8d8c');
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 0, 'QsQhJcTc,9s9h8d8c');
   expect(await screen.findByText('Hands: 2')).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'Player 1 filters' })).toBeInTheDocument();
   expect(await screen.findByText(/Auto-ranked hands/)).toBeInTheDocument();
 });
 
 test('renders filter panels only for applied players without renumbering them', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
   vi.mocked(addRange).mockResolvedValue(makeRangeSnapshot(1));
 
   const user = userEvent.setup();
@@ -276,7 +276,7 @@ test('renders filter panels only for applied players without renumbering them', 
   ] as const) {
     await user.type(screen.getByRole('textbox', { name: `Player ${playerId + 1}` }), range);
     await user.click(screen.getAllByRole('button', { name: /add range/i })[playerId]);
-    expect(addRange).toHaveBeenCalledWith('session-123', playerId, range);
+    expect(addRange).toHaveBeenCalledWith('workspace-123', playerId, range);
     await screen.findByRole('region', { name: `Player ${playerId + 1} filters` });
   }
 
@@ -287,22 +287,22 @@ test('renders filter panels only for applied players without renumbering them', 
   expect(screen.getAllByRole('textbox', { name: /^Player [1-6]$/ })).toHaveLength(6);
 });
 
-test('displays an error and retry button when session creation fails', async () => {
-  vi.mocked(createSession).mockRejectedValue(new Error('Server unavailable'));
+test('displays an error and retry button when workspace creation fails', async () => {
+  vi.mocked(createWorkspace).mockRejectedValue(new Error('Server unavailable'));
 
   render(<App />);
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Server unavailable');
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
-  expect(createSession).toHaveBeenCalledOnce();
+  expect(createWorkspace).toHaveBeenCalledOnce();
   expect(screen.getByRole('button', { name: /calculate equity/i })).toBeDisabled();
   expect(screen.getByRole('button', { name: /apply board/i })).toBeDisabled();
 });
 
-test('retries session creation and clears the error after success', async () => {
-  vi.mocked(createSession)
+test('retries workspace creation and clears the error after success', async () => {
+  vi.mocked(createWorkspace)
     .mockRejectedValueOnce(new Error('Server unavailable'))
-    .mockResolvedValueOnce({ session_id: 'session-123' });
+    .mockResolvedValueOnce({ workspace_id: 'workspace-123' });
 
   const user = userEvent.setup();
   render(<App />);
@@ -315,15 +315,15 @@ test('retries session creation and clears the error after success', async () => 
     expect(screen.getByRole('button', { name: /apply board/i })).toBeEnabled();
   });
 
-  expect(createSession).toHaveBeenCalledTimes(2);
+  expect(createWorkspace).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: /apply board/i })).toBeEnabled();
 });
 
 test('displays an error when board update fails', async () => {
-  vi.mocked(createSession).mockResolvedValue({
-    session_id: 'session-123',
+  vi.mocked(createWorkspace).mockResolvedValue({
+    workspace_id: 'workspace-123',
   });
 
   vi.mocked(changeBoard).mockRejectedValue(
@@ -351,7 +351,7 @@ test('displays an error when board update fails', async () => {
 });
 
 test('delegates cancellation when the equity hook reports a running job', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
   vi.mocked(useEquitySSE).mockReturnValue({
     equityStatus: 'running',
     equityMessage: null,
@@ -364,7 +364,7 @@ test('delegates cancellation when the equity hook reports a running job', async 
   render(<App />);
   const cancelButton = screen.getByRole('button', { name: /cancel equity/i });
 
-  // App must not enable session-dependent actions before session creation.
+  // App must not enable workspace-dependent actions before workspace creation.
   expect(cancelButton).toBeDisabled();
   await waitFor(() => expect(cancelButton).toBeEnabled());
 
@@ -374,8 +374,8 @@ test('delegates cancellation when the equity hook reports a running job', async 
 });
 
 test('submits the complete large range instead of its preview', async () => {
-  vi.mocked(createSession).mockResolvedValue({
-    session_id: 'session-123',
+  vi.mocked(createWorkspace).mockResolvedValue({
+    workspace_id: 'workspace-123',
   });
   vi.mocked(addRange).mockResolvedValue(makeRangeSnapshot(150));
 
@@ -396,7 +396,7 @@ test('submits the complete large range instead of its preview', async () => {
 
   await user.click(screen.getAllByRole('button', { name: /add range/i })[0]);
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 0, fullRange);
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 0, fullRange);
 
   await waitFor(() => {
     expect(screen.queryByRole('button', { name: /clear input/i })).not.toBeInTheDocument();
@@ -404,7 +404,7 @@ test('submits the complete large range instead of its preview', async () => {
 });
 
 test('changes mode only after backend confirmation', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
 
   let resolveMode!: () => void;
   vi.mocked(changeMode).mockImplementation(
@@ -425,7 +425,7 @@ test('changes mode only after backend confirmation', async () => {
   await user.selectOptions(modeSelector, '5');
 
   expect(changeMode).toHaveBeenCalledOnce();
-  expect(changeMode).toHaveBeenCalledWith('session-123', 5);
+  expect(changeMode).toHaveBeenCalledWith('workspace-123', 5);
   expect(modeSelector).toBeDisabled();
   // The controlled value must not change until the backend accepts the mode.
   expect(modeSelector).toHaveValue('4');
@@ -439,7 +439,7 @@ test('changes mode only after backend confirmation', async () => {
 });
 
 test('retains the previous mode and displays an error when mode change fails', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
   vi.mocked(changeMode).mockRejectedValue(new Error('Mode change rejected'));
 
   const user = userEvent.setup();
@@ -450,14 +450,14 @@ test('retains the previous mode and displays an error when mode change fails', a
 
   await user.selectOptions(modeSelector, '5');
 
-  expect(changeMode).toHaveBeenCalledWith('session-123', 5);
+  expect(changeMode).toHaveBeenCalledWith('workspace-123', 5);
   expect(await screen.findByRole('alert')).toHaveTextContent('Mode change rejected');
   expect(modeSelector).toHaveValue('4');
   expect(modeSelector).toBeEnabled();
 });
 
 test('disables mode changes while a player range is being added', async () => {
-  vi.mocked(createSession).mockResolvedValue({ session_id: 'session-123' });
+  vi.mocked(createWorkspace).mockResolvedValue({ workspace_id: 'workspace-123' });
 
   let resolveRange!: (value: PlayerFilterSnapshot) => void;
   vi.mocked(addRange).mockImplementation(
@@ -476,7 +476,7 @@ test('disables mode changes while a player range is being added', async () => {
   await user.type(screen.getByRole('textbox', { name: 'Player 1' }), 'AsAhQcJd');
   await user.click(screen.getAllByRole('button', { name: /add range/i })[0]);
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 0, 'AsAhQcJd');
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 0, 'AsAhQcJd');
   expect(modeSelector).toBeDisabled();
   expect(changeMode).not.toHaveBeenCalled();
 

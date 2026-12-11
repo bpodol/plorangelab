@@ -27,7 +27,7 @@ from ..schemas import (
 FilterPath = Annotated[tuple[str, ...], Query()]
 
 router = APIRouter(
-    prefix="/api/sessions/{session_id}/players/{player_id}",
+    prefix="/api/workspaces/{workspace_id}/players/{player_id}",
     tags=["filters"],
 )
 

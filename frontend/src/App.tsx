@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createSession, changeBoard, changeMode } from './api/sessions';
+import { createWorkspace, changeBoard, changeMode } from './api/workspaces';
 import { BoardInput } from './components/BoardInput';
 import { PlayerRangeInput } from './components/PlayerRangeInput';
 import { EquityPanel } from './components/EquityPanel';
@@ -8,9 +8,9 @@ import { useEquitySSE } from './hooks/useEquitySSE';
 import { FilterPanel } from './components/FilterPanel';
 
 /**
- * Coordinate the frontend's session, player, board, and equity workflows.
+ * Coordinate the frontend's workspace, player, board, and equity workflows.
  *
- * Owns application-level state for the active session, community
+ * Owns application-level state for the active workspace, community
  * board input, PLO mode, loading indicators, and feedback messages.
  *
  * Delegates player range management to usePlayerRanges() and equity
@@ -20,10 +20,10 @@ import { FilterPanel } from './components/FilterPanel';
  * operations that affect multiple parts of the application.
  *
  * @remarks
- * Automatically creates a backend session on mount and allows
+ * Automatically creates a backend workspace on mount and allows
  * manual retries if initialization fails.
  *
- * Session creation and board application use independent loading
+ * Workspace creation and board application use independent loading
  * states and communicate through REST API clients.
  *
  * Child components receive state and callbacks through props
@@ -31,15 +31,15 @@ import { FilterPanel } from './components/FilterPanel';
  */
 function App() {
   const [board, setBoard] = useState('');
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [isCreatingSession, setIsCreatingSession] = useState(true);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [boardMessage, setBoardMessage] = useState<string | null>(null);
   const [isApplyingBoard, setIsApplyingBoard] = useState(false);
   const [mode, setMode] = useState<4 | 5>(4);
   const [isChangingMode, setIsChangingMode] = useState(false);
   const { equityStatus, equityMessage, equityError, startEquity, cancelEquity } =
-    useEquitySSE(sessionId);
+    useEquitySSE(workspaceId);
   const {
     players,
     applyBoardSnapshots,
@@ -51,47 +51,47 @@ function App() {
     toggleFilterActive,
     removeFilter,
     clearAllFilters,
-  } = usePlayerRanges(sessionId);
+  } = usePlayerRanges(workspaceId);
 
   /**
-   * Create a backend session on application startup or manual retry.
+   * Create a backend workspace on application startup or manual retry.
    *
-   * Tracks session creation independently of board updates.
-   * On success, stores the session ID to enable backend communication.
+   * Tracks workspace creation independently of board updates.
+   * On success, stores the workspace ID to enable backend communication.
    * On failure, stores the error for display with a Retry button.
    */
-  const handleCreateSession = useCallback(async () => {
-    setIsCreatingSession(true);
+  const handleCreateWorkspace = useCallback(async () => {
+    setIsCreatingWorkspace(true);
     setError(null);
 
     try {
-      const session = await createSession();
-      setSessionId(session.session_id);
+      const workspace = await createWorkspace();
+      setWorkspaceId(workspace.workspace_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
     } finally {
-      setIsCreatingSession(false);
+      setIsCreatingWorkspace(false);
     }
   }, []);
 
   /**
-   * Automatically create a session when the app mounts.
+   * Automatically create a workspace when the app mounts.
    *
    * The ref prevents duplicate requests caused by React Strict Mode
    * re-running effects in development. Failed requests can still
-   * be retried manually through handleCreateSession().
+   * be retried manually through handleCreateWorkspace().
    */
-  const sessionRequested = useRef(false);
+  const workspaceRequested = useRef(false);
 
   useEffect(() => {
-    if (sessionRequested.current) return;
+    if (workspaceRequested.current) return;
 
-    sessionRequested.current = true;
-    void handleCreateSession();
-  }, [handleCreateSession]);
+    workspaceRequested.current = true;
+    void handleCreateWorkspace();
+  }, [handleCreateWorkspace]);
 
   /**
-   * Apply the current board input to the backend session.
+   * Apply the current board input to the backend workspace.
    *
    * Trims the entered board expression and converts an empty
    * string to null, which requests clearing the board.
@@ -107,7 +107,7 @@ function App() {
    * and street transitions are handled by the backend.
    */
   async function handleApplyBoard() {
-    if (sessionId === null) return;
+    if (workspaceId === null) return;
 
     setIsApplyingBoard(true);
     setError(null);
@@ -116,7 +116,7 @@ function App() {
     const boardValue = board.trim() || null;
 
     try {
-      const result = await changeBoard(sessionId, boardValue);
+      const result = await changeBoard(workspaceId, boardValue);
       setBoardMessage(boardValue === null ? 'Board cleared' : 'Board updated successfully');
       applyBoardSnapshots(result.players);
     } catch (err) {
@@ -127,13 +127,13 @@ function App() {
   }
 
   async function handleChangeMode(nextMode: 4 | 5) {
-    if (sessionId === null) return;
+    if (workspaceId === null) return;
 
     setIsChangingMode(true);
     setError(null);
 
     try {
-      await changeMode(sessionId, nextMode);
+      await changeMode(workspaceId, nextMode);
       setMode(nextMode);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error');
@@ -145,11 +145,11 @@ function App() {
   return (
     <main>
       <h1>PLO RangeLab</h1>
-      {sessionId === null && !isCreatingSession && error && (
-        <section className="session-panel">
+      {workspaceId === null && !isCreatingWorkspace && error && (
+        <section className="workspace-panel">
           <p role="alert">{error}</p>
 
-          <button type="button" onClick={() => void handleCreateSession()}>
+          <button type="button" onClick={() => void handleCreateWorkspace()}>
             Retry
           </button>
         </section>
@@ -164,7 +164,7 @@ function App() {
           onChange={(event) => handleChangeMode(Number(event.target.value) as 4 | 5)}
           disabled={
             players.some((player) => player.hasAppliedRange || player.isLoading) ||
-            sessionId === null ||
+            workspaceId === null ||
             isChangingMode
           }
         >
@@ -176,15 +176,15 @@ function App() {
         board={board}
         onBoardChange={setBoard}
         onApply={handleApplyBoard}
-        disabled={isApplyingBoard || sessionId === null}
+        disabled={isApplyingBoard || workspaceId === null}
         isLoading={isApplyingBoard}
       />
 
-      {sessionId !== null && error && <p role="alert">{error}</p>}
+      {workspaceId !== null && error && <p role="alert">{error}</p>}
       {boardMessage && <p>{boardMessage}</p>}
 
       <EquityPanel
-        hasSession={sessionId !== null}
+        hasWorkspace={workspaceId !== null}
         status={equityStatus}
         message={equityMessage}
         error={equityError}
@@ -206,7 +206,7 @@ function App() {
               onRangeChange={(value) => updatePlayer(index, { range: value })}
               onAdd={() => handleAddRange(index)}
               onDelete={() => handleDeleteRange(index)}
-              disabled={sessionId === null || player.isLoading || isChangingMode}
+              disabled={workspaceId === null || player.isLoading || isChangingMode}
               isLoading={player.isLoading}
               error={player.error}
               hasAppliedRange={player.hasAppliedRange}
@@ -224,7 +224,7 @@ function App() {
                 key={index}
                 playerId={index}
                 filterSnapshot={player.filterSnapshot}
-                disabled={sessionId === null || player.isLoading || isApplyingBoard}
+                disabled={workspaceId === null || player.isLoading || isApplyingBoard}
                 onAddFilter={addFilter}
                 onAddGroup={addGroup}
                 onToggleFilterActive={toggleFilterActive}

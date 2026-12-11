@@ -30,7 +30,7 @@ pytestmark = pytest.mark.usefixtures("authenticated_client")
 
 
 def _url(workspace_id: str, job_id: str | None = None) -> str:
-    base = f"/api/sessions/{workspace_id}/equity"
+    base = f"/api/workspaces/{workspace_id}/equity"
     return base if job_id is None else f"{base}/{job_id}"
 
 

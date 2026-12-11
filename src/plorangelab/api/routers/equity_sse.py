@@ -34,7 +34,7 @@ from ..schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(
-    prefix="/api/sessions/{session_id}/equity",
+    prefix="/api/workspaces/{workspace_id}/equity",
     tags=["equity"],
 )
 

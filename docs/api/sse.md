@@ -6,9 +6,9 @@ Equity calculations are asynchronous **workspace jobs**. The client uses HTTP to
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/sessions/{session_id}/equity` | Submit a new calculation. |
-| `GET` | `/api/sessions/{session_id}/equity/{job_id}/events` | Receive snapshots over SSE. |
-| `POST` | `/api/sessions/{session_id}/equity/{job_id}/cancel` | Request cooperative cancellation. |
+| `POST` | `/api/workspaces/{workspace_id}/equity` | Submit a new calculation. |
+| `GET` | `/api/workspaces/{workspace_id}/equity/{job_id}/events` | Receive snapshots over SSE. |
+| `POST` | `/api/workspaces/{workspace_id}/equity/{job_id}/cancel` | Request cooperative cancellation. |
 
 Create the workspace and configure its ranges, board, and PLO mode through the [REST API](rest.md) before submitting a job. The engine uses the mode stored in the workspace; the equity submit request does **not** include a mode field.
 
@@ -19,7 +19,7 @@ Both POST endpoints require an allowed `Origin` header under the application-wid
 ## Submit a calculation
 
 ```http
-POST /api/sessions/{session_id}/equity
+POST /api/workspaces/{workspace_id}/equity
 Content-Type: application/json
 ```
 
@@ -43,7 +43,7 @@ The job belongs to the **workspace**, not to any SSE connection. Its latest prog
 ## Stream events
 
 ```http
-GET /api/sessions/{session_id}/equity/{job_id}/events
+GET /api/workspaces/{workspace_id}/equity/{job_id}/events
 Accept: text/event-stream
 ```
 
@@ -115,7 +115,7 @@ The stream publishes the **latest known snapshot** rather than maintaining a que
 ## Request cancellation
 
 ```http
-POST /api/sessions/{session_id}/equity/{job_id}/cancel
+POST /api/workspaces/{workspace_id}/equity/{job_id}/cancel
 ```
 
 An accepted cancellation request returns **HTTP 202**:
@@ -154,12 +154,12 @@ The server does not provide a durable event log or cross-process resume mechanis
 - An HTTP error **before** a stream is established is distinct from a `failed` job event **inside** an established stream.
 - The frontend parses `event.data` using JSON; its TypeScript interfaces do **not** provide runtime schema validation for all fields.
 
-For specific request validation errors and other workspace endpoints, see the [REST API](rest.md). For the subscriber notification and worker lifecycle, see [Workspaces and equity jobs](../backend/services/session-and-jobs.md).
+For specific request validation errors and other workspace endpoints, see the [REST API](rest.md). For the subscriber notification and worker lifecycle, see [Workspaces and equity jobs](../backend/services/workspace-and-jobs.md).
 
 ## Related documentation
 
 - [REST API](rest.md)
 - [Backend API architecture](../backend/api/README.md)
-- [Workspaces and equity jobs](../backend/services/session-and-jobs.md)
+- [Workspaces and equity jobs](../backend/services/workspace-and-jobs.md)
 - [Frontend state and data flow](../frontend/state-and-data-flow.md)
 - [Equity engine](../backend/equity.md)

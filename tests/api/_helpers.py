@@ -33,9 +33,9 @@ def get_workspace_manager(client: TestClient) -> WorkspaceManager:
 
 
 def create_workspace(client: TestClient) -> str:
-    response = client.post("/api/sessions")
+    response = client.post("/api/workspaces")
     assert response.status_code == 201
-    return response.json()["session_id"]
+    return response.json()["workspace_id"]
 
 
 def add_player(
@@ -45,7 +45,7 @@ def add_player(
     hands: str,
 ) -> None:
     response = client.put(
-        f"/api/sessions/{workspace_id}/players/{slot}",
+        f"/api/workspaces/{workspace_id}/players/{slot}",
         json={"hands": hands},
     )
     assert response.status_code == 200, response.text
@@ -85,7 +85,7 @@ def equity_progress() -> EquityResult:
 
 
 def ws_url(workspace_id: str) -> str:
-    return f"/api/sessions/{workspace_id}/equity/ws"
+    return f"/api/workspaces/{workspace_id}/equity/ws"
 
 
 def start_message(mode: int = 4, target_moe: float = 0.002) -> dict:

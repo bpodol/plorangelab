@@ -15,16 +15,16 @@ from ..schemas import (
     BoardResponse,
     ModeRequest,
     PlayerFilterSnapshotResponse,
-    SessionResponse,
+    WorkspaceResponse,
 )
 
 router = APIRouter(
-    prefix="/api/sessions",
-    tags=["sessions"],
+    prefix="/api/workspaces",
+    tags=["workspaces"],
 )
 
 
-@router.post("", status_code=201, response_model=SessionResponse)
+@router.post("", status_code=201, response_model=WorkspaceResponse)
 def create_workspace(workspace_manager: WorkspaceManagerDep):
     """Create a workspace with six initially empty player slots.
 
@@ -36,10 +36,10 @@ def create_workspace(workspace_manager: WorkspaceManagerDep):
         workspace_id = workspace_manager.create_workspace()
     except WorkspaceManagerClosedError as exc:
         raise HTTPException(401, "Invalid or expired authentication session") from exc
-    return SessionResponse(session_id=workspace_id)
+    return WorkspaceResponse(workspace_id=workspace_id)
 
 
-@router.put("/{session_id}/mode", status_code=204)
+@router.put("/{workspace_id}/mode", status_code=204)
 def change_mode(request: ModeRequest, workspace: WorkspaceDep):
     """Change the game mode of an authenticated workspace.
 
@@ -55,7 +55,7 @@ def change_mode(request: ModeRequest, workspace: WorkspaceDep):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.put("/{session_id}/board", response_model=BoardResponse)
+@router.put("/{workspace_id}/board", response_model=BoardResponse)
 def change_board(request: BoardRequest, workspace: WorkspaceDep):
     """Update or clear the shared community board.
 

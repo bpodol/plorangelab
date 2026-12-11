@@ -6,7 +6,7 @@ PLO RangeLab uses PostgreSQL for persistent user accounts and defines a schema f
 
 FastAPI owns the asynchronous engine and session factory. Registration and login use request-scoped database sessions and the user repository to persist and retrieve accounts. Authentication sessions are maintained in memory, not PostgreSQL. Saved-range operations and range serialization are not implemented.
 
-Workspaces, player range states, boards, filter trees, and equity jobs remain in memory. Their lifecycle is described in [Workspaces and equity jobs](services/session-and-jobs.md) and [Range management](services/range-management.md).
+Workspaces, player range states, boards, filter trees, and equity jobs remain in memory. Their lifecycle is described in [Workspaces and equity jobs](services/workspace-and-jobs.md) and [Range management](services/range-management.md).
 
 ## Components and responsibilities
 
