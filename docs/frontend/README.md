@@ -33,6 +33,7 @@ It connects the state-management hooks to the UI components and handles operatio
 The `api/` directory contains typed clients for backend communication.
 
 - `client.ts` — Shared HTTP request handling, credential inclusion, response parsing, and error processing.
+- `users.ts` — User registration, login, current-user lookup, and logout requests.
 - `workspaces.ts` — Workspace creation, workspace-wide mode changes, and board updates.
 - `players.ts` — Player range requests; PUT returns a complete `PlayerFilterSnapshot`.
 - `filters.ts` — Filter management requests.
@@ -164,9 +165,9 @@ Filter panels are ordered by their original player slot, independently of the po
 
 The component supports nested filter and group creation, activation toggles, individual node deletion, and bulk deactivation. Filter operations are connected to `usePlayerRanges()` and covered by component tests.
 
-Workspace persistence and automatic state restoration are not implemented. Backend registration persists accounts, and login, current-user lookup and logout are available through the API. Authentication is not integrated into the frontend yet, but all workspace endpoints now require a valid authentication cookie.
+Workspace persistence and automatic state restoration are not implemented. The frontend user API client supports registration, login, current-user lookup, and logout. Authentication state management and UI workflows are not yet implemented. All workspace endpoints require a valid authentication cookie.
 
-Without an existing valid `session_token` cookie, the automatic creation request returns HTTP 401 (assuming the origin is allowed). The current frontend cannot log in or recover authentication itself. Authentication integration is a later change; a workspace created in another login cannot be reused even by the same account. Logout or expiry also terminates active streams.
+Without an existing valid `session_token` cookie, the automatic creation request returns HTTP 401 (assuming the origin is allowed). The application does not yet invoke the user API client to establish or restore authentication. Authentication workflow integration is a later change; a workspace created in another login cannot be reused even by the same account. Logout or expiry also terminates active streams.
 
 ## Further Documentation
 
