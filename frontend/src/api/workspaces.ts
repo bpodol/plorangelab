@@ -1,8 +1,8 @@
 import { apiRequest } from './client.ts';
 import type { Mode, PlayerFilterSnapshot } from '../types.ts';
 
-export interface SessionResponse {
-  session_id: string;
+export interface WorkspaceResponse {
+  workspace_id: string;
 }
 
 export interface BoardResponse {
@@ -13,28 +13,28 @@ export interface BoardResponse {
 }
 
 /**
- * Create a new backend session with six empty player slots.
+ * Create a new backend workspace with six empty player slots.
  *
- * @returns The generated session identifier.
+ * @returns The generated workspace identifier.
  */
-export function createSession(): Promise<SessionResponse> {
-  return apiRequest<SessionResponse>('/api/sessions', {
+export function createWorkspace(): Promise<WorkspaceResponse> {
+  return apiRequest<WorkspaceResponse>('/api/workspaces', {
     method: 'POST',
   });
 }
 
 /**
- * Update or clear the community board for a session.
+ * Update or clear the community board for a workspace.
  *
  * The backend recalculates the affected player ranges and
  * preserves compatible street states where possible.
  *
- * @param sessionId - Identifier of the target session.
+ * @param workspaceId - Identifier of the target workspace.
  * @param board - Concatenated card notation, or null to clear the board.
  * @returns Six slot-aligned player snapshots, with null for empty slots.
  */
-export function changeBoard(sessionId: string, board: string | null): Promise<BoardResponse> {
-  return apiRequest<BoardResponse>(`/api/sessions/${sessionId}/board`, {
+export function changeBoard(workspaceId: string, board: string | null): Promise<BoardResponse> {
+  return apiRequest<BoardResponse>(`/api/workspaces/${workspaceId}/board`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -43,8 +43,8 @@ export function changeBoard(sessionId: string, board: string | null): Promise<Bo
   });
 }
 
-export function changeMode(sessionId: string, mode: Mode): Promise<void> {
-  return apiRequest<void>(`/api/sessions/${sessionId}/mode`, {
+export function changeMode(workspaceId: string, mode: Mode): Promise<void> {
+  return apiRequest<void>(`/api/workspaces/${workspaceId}/mode`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',

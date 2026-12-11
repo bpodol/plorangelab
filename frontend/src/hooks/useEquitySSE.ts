@@ -13,11 +13,11 @@ export type EquityStatus =
  * EventSource handles temporary connection loss and reconnection.
  * Closing the stream does not cancel the backend calculation.
  *
- * Changing sessions or unmounting closes the current connection
+ * Changing workspaces or unmounting closes the current connection
  * and prevents outstanding asynchronous operations from updating
  * obsolete React state.
  */
-export function useEquitySSE(sessionId: string | null) {
+export function useEquitySSE(workspaceId: string | null) {
   const [equityStatus, setEquityStatus] = useState<EquityStatus>('idle');
   const [equityMessage, setEquityMessage] = useState<EquityStreamEvent | null>(null);
   const [equityError, setEquityError] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export function useEquitySSE(sessionId: string | null) {
   const cancellingRef = useRef(false);
   const cancellationRequestedRef = useRef(false);
 
-  // Invalidate callbacks and requests belonging to old sessions.
+  // Invalidate callbacks and requests belonging to old workspaces.
   const generationRef = useRef(0);
 
   useEffect(() => {
@@ -59,14 +59,14 @@ export function useEquitySSE(sessionId: string | null) {
       cancellingRef.current = false;
       cancellationRequestedRef.current = false;
     };
-  }, [sessionId]);
+  }, [workspaceId]);
 
   /**
    * Submit a new calculation and subscribe to its SSE updates.
    */
   const startEquity = useCallback(
     async (targetMOE: number): Promise<void> => {
-      if (sessionId === null || submittingRef.current || jobIdRef.current !== null) {
+      if (workspaceId === null || submittingRef.current || jobIdRef.current !== null) {
         return;
       }
 
@@ -99,13 +99,13 @@ export function useEquitySSE(sessionId: string | null) {
 
         let cancellationAccepted = false;
         try {
-          await cancelEquityCalculation(sessionId, failedJobId);
+          await cancelEquityCalculation(workspaceId, failedJobId);
           cancellationAccepted = true;
         } catch (err) {
           console.error('Failed to cancel equity job after SSE failure:', err);
         }
 
-        // Ignore cancellation responses from an obsolete session or job.
+        // Ignore cancellation responses from an obsolete workspace or job.
         if (
           generationRef.current !== generation ||
           jobIdRef.current !== failedJobId ||
@@ -134,7 +134,7 @@ export function useEquitySSE(sessionId: string | null) {
 
       try {
         const { jobId: newJobId, source } = await startEquityStream(
-          sessionId,
+          workspaceId,
           targetMOE,
           (message) => {
             if (generationRef.current !== generation) return;
@@ -173,7 +173,7 @@ export function useEquitySSE(sessionId: string | null) {
           },
         );
 
-        // The session may have changed while POST was pending.
+        // The workspace may have changed while POST was pending.
         if (generationRef.current !== generation) {
           source.close();
           return;
@@ -213,7 +213,7 @@ export function useEquitySSE(sessionId: string | null) {
         }
       }
     },
-    [sessionId],
+    [workspaceId],
   );
 
   /**
@@ -225,7 +225,7 @@ export function useEquitySSE(sessionId: string | null) {
   const cancelEquity = useCallback(async (): Promise<void> => {
     const activeJobId = jobIdRef.current;
 
-    if (sessionId === null || activeJobId === null || cancellingRef.current) {
+    if (workspaceId === null || activeJobId === null || cancellingRef.current) {
       return;
     }
 
@@ -233,7 +233,7 @@ export function useEquitySSE(sessionId: string | null) {
     const generation = generationRef.current;
 
     try {
-      await cancelEquityCalculation(sessionId, activeJobId);
+      await cancelEquityCalculation(workspaceId, activeJobId);
 
       if (generationRef.current !== generation || jobIdRef.current !== activeJobId) {
         return;
@@ -251,7 +251,7 @@ export function useEquitySSE(sessionId: string | null) {
         cancellingRef.current = false;
       }
     }
-  }, [sessionId]);
+  }, [workspaceId]);
 
   return {
     equityStatus,

@@ -49,7 +49,7 @@ let nextJobId: number;
 
 function setupStream() {
   vi.mocked(startEquityStream).mockImplementation(
-    async (_sessionId, _moe, onUpdate, onStreamError) => {
+    async (_workspaceId, _moe, onUpdate, onStreamError) => {
       const job: MockJob = {
         jobId: `job-${++nextJobId}`,
         source: new FakeSource(),
@@ -102,7 +102,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('does not submit or cancel when no session is available', async () => {
+test('does not submit or cancel when no workspace is available', async () => {
   const { result } = renderHook(() => useEquitySSE(null));
 
   await act(async () => {
@@ -116,7 +116,7 @@ test('does not submit or cancel when no session is available', async () => {
 });
 
 test('starts the job, receives progress, and releases it on completion', async () => {
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
 
   await act(async () => {
     await result.current.startEquity(0.0015);
@@ -124,7 +124,7 @@ test('starts the job, receives progress, and releases it on completion', async (
 
   expect(startEquityStream).toHaveBeenCalledOnce();
   expect(startEquityStream).toHaveBeenCalledWith(
-    'session-1',
+    'workspace-1',
     0.0015,
     expect.any(Function),
     expect.any(Function),
@@ -166,7 +166,7 @@ test('starts the job, receives progress, and releases it on completion', async (
 
 test('reports submission failures and permits another attempt', async () => {
   vi.mocked(startEquityStream).mockRejectedValueOnce(new Error('Submission rejected'));
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
 
   await act(async () => {
     await result.current.startEquity(0.0015);
@@ -189,7 +189,7 @@ test('prevents duplicate submissions while POST is pending and while a job is ac
   const pending = deferred<{ jobId: string; source: EventSource }>();
   const source = new FakeSource();
   vi.mocked(startEquityStream).mockReturnValue(pending.promise);
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
 
   act(() => {
     void result.current.startEquity(0.0015);
@@ -216,7 +216,7 @@ test.each([
 ])(
   'handles backend $status events and makes the job eligible for retry',
   async ({ status, error }) => {
-    const { result } = renderHook(() => useEquitySSE('session-1'));
+    const { result } = renderHook(() => useEquitySSE('workspace-1'));
     await act(async () => {
       await result.current.startEquity(0.0015);
     });
@@ -237,7 +237,7 @@ test.each([
 test('requests cancellation once and waits for the terminal SSE event', async () => {
   const pendingCancel = deferred<{ status: 'cancelling'; job_id: string }>();
   vi.mocked(cancelEquityCalculation).mockReturnValue(pendingCancel.promise);
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });
@@ -248,7 +248,7 @@ test('requests cancellation once and waits for the terminal SSE event', async ()
     void result.current.cancelEquity();
   });
 
-  expect(cancelEquityCalculation).toHaveBeenCalledExactlyOnceWith('session-1', 'job-1');
+  expect(cancelEquityCalculation).toHaveBeenCalledExactlyOnceWith('workspace-1', 'job-1');
   expect(result.current.equityStatus).toBe('running');
   expect(jobs[0].source.close).not.toHaveBeenCalled();
 
@@ -269,7 +269,7 @@ test('requests cancellation once and waits for the terminal SSE event', async ()
 
 test('shows cancellation HTTP errors without losing the still-running calculation', async () => {
   vi.mocked(cancelEquityCalculation).mockRejectedValue(new Error('Cancellation rejected'));
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });
@@ -290,7 +290,7 @@ test('shows cancellation HTTP errors without losing the still-running calculatio
 test('ignores late cancellation responses after the job finishes', async () => {
   const pendingCancel = deferred<{ status: 'cancelling'; job_id: string }>();
   vi.mocked(cancelEquityCalculation).mockReturnValue(pendingCancel.promise);
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });
@@ -312,7 +312,7 @@ test('ignores late cancellation responses after the job finishes', async () => {
 test('cancels an unusable stream once, then clears the job for a new attempt', async () => {
   const pendingCancel = deferred<{ status: 'cancelling'; job_id: string }>();
   vi.mocked(cancelEquityCalculation).mockReturnValueOnce(pendingCancel.promise);
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });
@@ -333,7 +333,7 @@ test('cancels an unusable stream once, then clears the job for a new attempt', a
   });
 
   expect(first.source.close).toHaveBeenCalledOnce();
-  expect(cancelEquityCalculation).toHaveBeenCalledExactlyOnceWith('session-1', 'job-1');
+  expect(cancelEquityCalculation).toHaveBeenCalledExactlyOnceWith('workspace-1', 'job-1');
   expect(result.current.equityStatus).toBe('cancelling');
 
   await act(async () => {
@@ -360,7 +360,7 @@ test('cancels an unusable stream once, then clears the job for a new attempt', a
 test('releases a failed stream even when the backend cancellation request fails', async () => {
   const logError = vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.mocked(cancelEquityCalculation).mockRejectedValue(new Error('Network unavailable'));
-  const { result } = renderHook(() => useEquitySSE('session-1'));
+  const { result } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });
@@ -384,12 +384,12 @@ test('releases a failed stream even when the backend cancellation request fails'
   expect(startEquityStream).toHaveBeenCalledTimes(2);
 });
 
-test('ignores obsolete submissions and closes the stream after a session change', async () => {
+test('ignores obsolete submissions and closes the stream after a workspace change', async () => {
   const pendingStart = deferred<{ jobId: string; source: EventSource }>();
   vi.mocked(startEquityStream).mockReturnValueOnce(pendingStart.promise);
   const { result, rerender } = renderHook(
-    ({ sessionId }: { sessionId: string }) => useEquitySSE(sessionId),
-    { initialProps: { sessionId: 'session-1' } },
+    ({ workspaceId }: { workspaceId: string }) => useEquitySSE(workspaceId),
+    { initialProps: { workspaceId: 'workspace-1' } },
   );
 
   act(() => {
@@ -397,7 +397,7 @@ test('ignores obsolete submissions and closes the stream after a session change'
   });
   expect(result.current.equityStatus).toBe('starting');
 
-  rerender({ sessionId: 'session-2' });
+  rerender({ workspaceId: 'workspace-2' });
   expect(result.current.equityStatus).toBe('idle');
 
   const oldSource = new FakeSource();
@@ -414,17 +414,17 @@ test('ignores obsolete submissions and closes the stream after a session change'
     await result.current.startEquity(0.002);
   });
   expect(startEquityStream).toHaveBeenLastCalledWith(
-    'session-2',
+    'workspace-2',
     0.002,
     expect.any(Function),
     expect.any(Function),
   );
 });
 
-test('closes the active stream and ignores old updates after a session change', async () => {
+test('closes the active stream and ignores old updates after a workspace change', async () => {
   const { result, rerender } = renderHook(
-    ({ sessionId }: { sessionId: string }) => useEquitySSE(sessionId),
-    { initialProps: { sessionId: 'session-1' } },
+    ({ workspaceId }: { workspaceId: string }) => useEquitySSE(workspaceId),
+    { initialProps: { workspaceId: 'workspace-1' } },
   );
   await act(async () => {
     await result.current.startEquity(0.0015);
@@ -432,7 +432,7 @@ test('closes the active stream and ignores old updates after a session change', 
   const oldJob = jobs[0];
   act(() => oldJob.onUpdate(makeEvent('running')));
 
-  rerender({ sessionId: 'session-2' });
+  rerender({ workspaceId: 'workspace-2' });
   expect(oldJob.source.close).toHaveBeenCalledOnce();
   expect(result.current.equityStatus).toBe('idle');
   expect(result.current.equityMessage).toBeNull();
@@ -441,12 +441,12 @@ test('closes the active stream and ignores old updates after a session change', 
   expect(result.current.equityStatus).toBe('idle');
 });
 
-test('ignores stale cancellation responses after changing sessions', async () => {
+test('ignores stale cancellation responses after changing workspaces', async () => {
   const pendingCancel = deferred<{ status: 'cancelling'; job_id: string }>();
   vi.mocked(cancelEquityCalculation).mockReturnValue(pendingCancel.promise);
   const { result, rerender } = renderHook(
-    ({ sessionId }: { sessionId: string }) => useEquitySSE(sessionId),
-    { initialProps: { sessionId: 'session-1' } },
+    ({ workspaceId }: { workspaceId: string }) => useEquitySSE(workspaceId),
+    { initialProps: { workspaceId: 'workspace-1' } },
   );
   await act(async () => {
     await result.current.startEquity(0.0015);
@@ -455,7 +455,7 @@ test('ignores stale cancellation responses after changing sessions', async () =>
   act(() => {
     void result.current.cancelEquity();
   });
-  rerender({ sessionId: 'session-2' });
+  rerender({ workspaceId: 'workspace-2' });
 
   await act(async () => {
     pendingCancel.resolve({ status: 'cancelling', job_id: 'job-1' });
@@ -467,7 +467,7 @@ test('ignores stale cancellation responses after changing sessions', async () =>
 });
 
 test('closes the active SSE connection when unmounted', async () => {
-  const { result, unmount } = renderHook(() => useEquitySSE('session-1'));
+  const { result, unmount } = renderHook(() => useEquitySSE('workspace-1'));
   await act(async () => {
     await result.current.startEquity(0.0015);
   });

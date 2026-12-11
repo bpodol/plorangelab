@@ -52,7 +52,7 @@ button:disabled {
 
 /* Shared panel style */
 
-.session-panel,
+.workspace-panel,
 .board-input,
 .equity-panel,
 .player-range,
@@ -63,22 +63,22 @@ button:disabled {
   background: white;
 }
 
-.session-panel,
+.workspace-panel,
 .board-input,
 .equity-panel {
   margin-bottom: 16px;
 }
 
-/* Session */
+/* Workspace */
 
-.session-panel {
+.workspace-panel {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
 }
 
-.session-panel p {
+.workspace-panel p {
   margin: 0;
 }
 

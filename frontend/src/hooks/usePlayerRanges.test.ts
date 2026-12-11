@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 test('initializes six empty players', () => {
-  const { result } = renderHook(() => usePlayerRanges('test-session'));
+  const { result } = renderHook(() => usePlayerRanges('test-workspace'));
 
   expect(result.current.players).toHaveLength(6);
 
@@ -38,7 +38,7 @@ test('initializes six empty players', () => {
 });
 
 test('updates only the selected player', () => {
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(2, { range: 'AsAhQcJd' });
@@ -54,7 +54,7 @@ test('updates only the selected player', () => {
 });
 
 test('updates hand counts after a board change', () => {
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(0, { hasAppliedRange: true });
@@ -72,7 +72,7 @@ test('adds a range and updates player state', async () => {
   const snapshot = makeRangeSnapshot(150);
   vi.mocked(addRange).mockResolvedValue(snapshot);
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(2, { range: 'AsAhQcJd' });
@@ -82,7 +82,7 @@ test('adds a range and updates player state', async () => {
     await result.current.handleAddRange(2);
   });
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 2, 'AsAhQcJd');
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 2, 'AsAhQcJd');
 
   expect(result.current.players[2]).toMatchObject({
     range: 'AsAhQcJd',
@@ -99,7 +99,7 @@ test('adds a range and updates player state', async () => {
 test('stores an error when adding a range fails', async () => {
   vi.mocked(addRange).mockRejectedValue(new Error('Invalid range'));
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(1, { range: 'invalid' });
@@ -121,7 +121,7 @@ test('stores an error when adding a range fails', async () => {
 test('deletes a range and resets player state', async () => {
   vi.mocked(deleteRange).mockResolvedValue(undefined);
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(1, {
@@ -135,7 +135,7 @@ test('deletes a range and resets player state', async () => {
     await result.current.handleDeleteRange(1);
   });
 
-  expect(deleteRange).toHaveBeenCalledWith('session-123', 1);
+  expect(deleteRange).toHaveBeenCalledWith('workspace-123', 1);
 
   expect(result.current.players[1]).toMatchObject({
     range: '',
@@ -150,7 +150,7 @@ test('deletes a range and resets player state', async () => {
 test('preserves the range when deletion fails', async () => {
   vi.mocked(deleteRange).mockRejectedValue(new Error('API request failed: 409 Conflict'));
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(1, {
@@ -182,7 +182,7 @@ test('sets isLoading while adding a range', async () => {
 
   vi.mocked(addRange).mockReturnValue(pendingRequest);
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   // Start the request without waiting for it to finish.
   let operation!: Promise<void>;
@@ -206,7 +206,7 @@ test('sets isLoading while adding a range', async () => {
 });
 
 test('applies board snapshots to the correct player slots', () => {
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   const snapshot: PlayerFilterSnapshot = {
     base_hands: 100,
@@ -263,7 +263,7 @@ test('replacing a range replaces the previous filter snapshot', async () => {
   const replacementSnapshot = makeRangeSnapshot(3);
   vi.mocked(addRange).mockResolvedValue(replacementSnapshot);
 
-  const { result } = renderHook(() => usePlayerRanges('session-123'));
+  const { result } = renderHook(() => usePlayerRanges('workspace-123'));
 
   act(() => {
     result.current.updatePlayer(0, {
@@ -283,7 +283,7 @@ test('replacing a range replaces the previous filter snapshot', async () => {
     await result.current.handleAddRange(0);
   });
 
-  expect(addRange).toHaveBeenCalledWith('session-123', 0, 'AsAhKdQc');
+  expect(addRange).toHaveBeenCalledWith('workspace-123', 0, 'AsAhKdQc');
 
   expect(result.current.players[0]).toMatchObject({
     numberOfHands: 3,

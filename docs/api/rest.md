@@ -6,7 +6,7 @@ The REST API manages **user registration, authentication, analysis workspaces, c
 
 This document describes routes implemented by `src/plorangelab/api/routers/workspaces.py`, `players.py`, `filters.py`, `users.py`, and the equity HTTP routes in `equity_sse.py`, with schemas from `src/plorangelab/api/schemas.py`. It is a client-facing contract; see [backend API architecture](../backend/api/README.md) for synchronization and implementation details.
 
-Paths below are relative to the API host. Bodies and responses use JSON except where no body is returned. `{session_id}` identifies an in-memory workspace and `{player_id}` is a **zero-based integer 0 through 5**.
+Paths below are relative to the API host. Bodies and responses use JSON except where no body is returned. `{workspace_id}` identifies an in-memory workspace and `{player_id}` is a **zero-based integer 0 through 5**.
 
 ## Request origin policy
 
@@ -36,21 +36,21 @@ The allowlist matches the client origin, not a URL path. This policy is not CORS
 | `POST` | `/api/users/login` | 200 (empty) | Authenticate and issue a session cookie. |
 | `GET` | `/api/users/me` | 200 | Return the authenticated user ID. |
 | `POST` | `/api/users/logout` | 204 (empty) | Revoke the current authentication session and clear its cookie. |
-| `POST` | `/api/sessions` | 201 | Create an empty workspace. |
-| `POST` | `/api/sessions/{session_id}/equity` | 202 | Submit an equity calculation; returns a job ID. |
-| `POST` | `/api/sessions/{session_id}/equity/{job_id}/cancel` | 202 | Request cooperative job cancellation. |
-| `GET` | `/api/sessions/{session_id}/equity/{job_id}/events` | 200 (stream) | Subscribe to equity status, progress, and results via SSE. |
-| `PUT` | `/api/sessions/{session_id}/mode` | 204 | Change the workspace-wide PLO mode. |
-| `PUT` | `/api/sessions/{session_id}/board` | 200 | Set or clear the shared board. |
-| `PUT` | `/api/sessions/{session_id}/players/{player_id}` | 200 | Create or replace a player's range. |
-| `DELETE` | `/api/sessions/{session_id}/players/{player_id}` | 204 | Clear a player slot. |
-| `POST` | `/api/sessions/{session_id}/players/{player_id}/filters` | 201 | Save a filter. |
-| `POST` | `/api/sessions/{session_id}/players/{player_id}/groups` | 201 | Create a group. |
-| `PATCH` | `/api/sessions/{session_id}/players/{player_id}/filters/{name}` | 200 | Activate/deactivate a filter or group node. |
-| `PATCH` | `/api/sessions/{session_id}/players/{player_id}/groups/{name}` | 200 | Same activation operation. |
-| `POST` | `/api/sessions/{session_id}/players/{player_id}/filters/clear` | 200 | Deactivate all filters without deleting them. |
-| `DELETE` | `/api/sessions/{session_id}/players/{player_id}/filters/{name}` | 200 | Delete a filter or group subtree. |
-| `DELETE` | `/api/sessions/{session_id}/players/{player_id}/groups/{name}` | 200 | Same deletion operation. |
+| `POST` | `/api/workspaces` | 201 | Create an empty workspace. |
+| `POST` | `/api/workspaces/{workspace_id}/equity` | 202 | Submit an equity calculation; returns a job ID. |
+| `POST` | `/api/workspaces/{workspace_id}/equity/{job_id}/cancel` | 202 | Request cooperative job cancellation. |
+| `GET` | `/api/workspaces/{workspace_id}/equity/{job_id}/events` | 200 (stream) | Subscribe to equity status, progress, and results via SSE. |
+| `PUT` | `/api/workspaces/{workspace_id}/mode` | 204 | Change the workspace-wide PLO mode. |
+| `PUT` | `/api/workspaces/{workspace_id}/board` | 200 | Set or clear the shared board. |
+| `PUT` | `/api/workspaces/{workspace_id}/players/{player_id}` | 200 | Create or replace a player's range. |
+| `DELETE` | `/api/workspaces/{workspace_id}/players/{player_id}` | 204 | Clear a player slot. |
+| `POST` | `/api/workspaces/{workspace_id}/players/{player_id}/filters` | 201 | Save a filter. |
+| `POST` | `/api/workspaces/{workspace_id}/players/{player_id}/groups` | 201 | Create a group. |
+| `PATCH` | `/api/workspaces/{workspace_id}/players/{player_id}/filters/{name}` | 200 | Activate/deactivate a filter or group node. |
+| `PATCH` | `/api/workspaces/{workspace_id}/players/{player_id}/groups/{name}` | 200 | Same activation operation. |
+| `POST` | `/api/workspaces/{workspace_id}/players/{player_id}/filters/clear` | 200 | Deactivate all filters without deleting them. |
+| `DELETE` | `/api/workspaces/{workspace_id}/players/{player_id}/filters/{name}` | 200 | Delete a filter or group subtree. |
+| `DELETE` | `/api/workspaces/{workspace_id}/players/{player_id}/groups/{name}` | 200 | Same deletion operation. |
 
 The `/filters/{name}` and `/groups/{name}` aliases share handlers; the service identifies a node by **name and parent-group path**, not by the URL segment's asserted type. No workspace-list, workspace-detail, or workspace-delete REST route is present in the current routers.
 
@@ -178,7 +178,7 @@ No request body. If a `session_token` cookie is present, the server revokes the 
 
 ### Authentication scope
 
-Authentication sessions expire 24 hours after creation and are lost on application restart. `/api/users/me` and **all** `/api/sessions` routes (including equity submit, cancel, and the SSE GET) require a valid `session_token` cookie. Registration, login, and logout do not require an existing authenticated session. Unsafe methods still require an allowed origin.
+Authentication sessions expire 24 hours after creation and are lost on application restart. `/api/users/me` and **all** `/api/workspaces` routes (including equity submit, cancel, and the SSE GET) require a valid `session_token` cookie. Registration, login, and logout do not require an existing authenticated session. Unsafe methods still require an allowed origin.
 
 Workspace ownership is scoped to the **authentication session**, not just the user account. Each login can create multiple workspaces. The same user's other logins cannot access them. A missing or invalid authentication cookie normally yields HTTP 401; a workspace ID not found in the current login's registry, including an ID owned by another login, yields HTTP 404. The server does not disclose whether that ID exists elsewhere.
 
@@ -190,23 +190,23 @@ See [Authentication sessions](../backend/services/README.md#authentication-sessi
 
 ### Create workspace
 
-`POST /api/sessions`
+`POST /api/workspaces`
 
 No request body is defined. Creates a workspace with six empty player slots, a preflop street state, no community board, and PLO4 as the default workspace-wide mode.
 
-**201 response** (`SessionResponse`; illustrative identifier):
+**201 response** (`WorkspaceResponse`; illustrative identifier):
 
 ```json
 {
-  "session_id": "example-session-id"
+  "workspace_id": "example-workspace-id"
 }
 ```
 
-The existing `/api/sessions` URL, `{session_id}` path parameter and `session_id` JSON field in `SessionResponse` are retained for client compatibility; all identify workspaces, not authentication sessions. A workspace ID is required for subsequent requests. A successful workspace lookup refreshes its activity; inactivity expiration is checked on lookup, with a **30-minute** timeout when no unfinished equity job exists.
+A workspace ID is required for subsequent requests. A successful workspace lookup refreshes its activity; inactivity expiration is checked on lookup, with a **30-minute** timeout when no unfinished equity job exists.
 
 ### Change PLO mode
 
-`PUT /api/sessions/{session_id}/mode`
+`PUT /api/workspaces/{workspace_id}/mode`
 
 **Request** (`ModeRequest`):
 
@@ -230,7 +230,7 @@ Changing to a different mode is rejected if any player range exists in the works
 
 ### Update or clear board
 
-`PUT /api/sessions/{session_id}/board`
+`PUT /api/workspaces/{workspace_id}/board`
 
 **Request** (`BoardRequest`):
 
@@ -286,7 +286,7 @@ See [Range Management](../backend/services/range-management.md).
 
 ### Create or replace a range
 
-`PUT /api/sessions/{session_id}/players/{player_id}`
+`PUT /api/workspaces/{workspace_id}/players/{player_id}`
 
 **Request** (`RangeRequest`):
 
@@ -315,7 +315,7 @@ The response has the same snapshot fields as board updates and filter mutations.
 
 ### Remove a range
 
-`DELETE /api/sessions/{session_id}/players/{player_id}`
+`DELETE /api/workspaces/{workspace_id}/players/{player_id}`
 
 **204 response:** no response body. Clears the selected player's slot across all existing street states while leaving the shared mode, boards, and other player slots unchanged. Removing an empty slot is allowed.
 
@@ -376,7 +376,7 @@ The target's `{name}` is **not** included in `path`. Omit `path` for a root-leve
 
 ### Create a filter
 
-`POST /api/sessions/{session_id}/players/{player_id}/filters`
+`POST /api/workspaces/{workspace_id}/players/{player_id}/filters`
 
 **Request** (`FilterCreateRequest`):
 
@@ -411,7 +411,7 @@ A root-level filter is created inactive. A nonempty filter created directly insi
 
 ### Create a group
 
-`POST /api/sessions/{session_id}/players/{player_id}/groups`
+`POST /api/workspaces/{workspace_id}/players/{player_id}/groups`
 
 **Request** (`GroupCreateRequest`):
 
@@ -447,8 +447,8 @@ The response includes the newly created group in the complete filter tree. New g
 Either route:
 
 ```text
-PATCH /api/sessions/{session_id}/players/{player_id}/filters/{name}
-PATCH /api/sessions/{session_id}/players/{player_id}/groups/{name}
+PATCH /api/workspaces/{workspace_id}/players/{player_id}/filters/{name}
+PATCH /api/workspaces/{workspace_id}/players/{player_id}/groups/{name}
 ```
 
 Optional `?path=...` identifies parent groups.
@@ -486,7 +486,7 @@ The snapshot's `filtered_coverage` may differ from the addressed node's membersh
 
 ### Clear filters
 
-`POST /api/sessions/{session_id}/players/{player_id}/filters/clear`
+`POST /api/workspaces/{workspace_id}/players/{player_id}/filters/clear`
 
 No request body is used. **Deactivates** all filters and groups for that street while retaining definitions and hierarchy. The range reverts to that street's base range.
 
@@ -516,8 +516,8 @@ The effective range returns to the street's base range, so `filtered_hands` equa
 Either route:
 
 ```text
-DELETE /api/sessions/{session_id}/players/{player_id}/filters/{name}
-DELETE /api/sessions/{session_id}/players/{player_id}/groups/{name}
+DELETE /api/workspaces/{workspace_id}/players/{player_id}/filters/{name}
+DELETE /api/workspaces/{workspace_id}/players/{player_id}/groups/{name}
 ```
 
 An optional repeated `path` query identifies the parent group hierarchy. Deleting a group deletes all descendants.
@@ -543,9 +543,9 @@ The effective hand count and weighted coverage are recalculated based on the rem
 
 The equity API separates **submission**, **subscription**, and **cancellation**:
 
-1. `POST /api/sessions/{session_id}/equity` with `{"target_moe": 0.0015}` accepts a job and returns HTTP **202** with a `job_id` and `"status": "starting"`.
-2. `GET /api/sessions/{session_id}/equity/{job_id}/events` opens a `text/event-stream` response. Each `data:` line carries a JSON snapshot with `job_id`, `status`, `error`, and `details`. A blank line terminates each SSE event.
-3. `POST /api/sessions/{session_id}/equity/{job_id}/cancel` requests cooperative cancellation. HTTP **202** returns `{"status": "cancelling", "job_id": "..."}`; the worker may continue until it observes the cancellation event.
+1. `POST /api/workspaces/{workspace_id}/equity` with `{"target_moe": 0.0015}` accepts a job and returns HTTP **202** with a `job_id` and `"status": "starting"`.
+2. `GET /api/workspaces/{workspace_id}/equity/{job_id}/events` opens a `text/event-stream` response. Each `data:` line carries a JSON snapshot with `job_id`, `status`, `error`, and `details`. A blank line terminates each SSE event.
+3. `POST /api/workspaces/{workspace_id}/equity/{job_id}/cancel` requests cooperative cancellation. HTTP **202** returns `{"status": "cancelling", "job_id": "..."}`; the worker may continue until it observes the cancellation event.
 
 No separate PLO mode is sent with an equity request: the calculation uses the workspace's `RangeManager` mode. An unfinished calculation prevents a second submission for the same workspace and blocks range/board/filter mutations.
 
@@ -569,7 +569,7 @@ The API has **two 422 response styles**:
 - Request validation errors generated by FastAPI/Pydantic contain a structured list under `detail`. The application-wide handler includes only `type`, `loc`, and `msg` per error, omitting raw `input` and `ctx` fields. Error messages and locations must not embed sensitive data.
 - Domain `ValueError` exceptions caught by routers produce a string under `detail`, for example `{"detail": "..."}`.
 
-Missing filter or group nodes during mutations produce HTTP 422. The old filter-tree GET endpoints are no longer exposed; complete filter trees are returned through player-range PUT responses, board-change responses, and successful filter mutation responses. The code also does not provide an explicit HTTP `DELETE /api/sessions/{session_id}` route.
+Missing filter or group nodes during mutations produce HTTP 422. The old filter-tree GET endpoints are no longer exposed; complete filter trees are returned through player-range PUT responses, board-change responses, and successful filter mutation responses. The code also does not provide an explicit HTTP `DELETE /api/workspaces/{workspace_id}` route.
 
 ## Concurrency and workspace lifetime
 

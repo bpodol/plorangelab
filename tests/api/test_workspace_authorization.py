@@ -43,9 +43,9 @@ def test_workspace_routes_require_valid_authentication(
     elif credential is not None:
         client.cookies.set("session_token", credential)
 
-    assert client.post("/api/sessions").status_code == 401
+    assert client.post("/api/workspaces").status_code == 401
     for method, suffix, payload in WORKSPACE_ENDPOINTS:
-        url = "/api/sessions/unknown" + suffix.format(job_id="unknown")
+        url = "/api/workspaces/unknown" + suffix.format(job_id="unknown")
         response = client.request(method, url, json=payload)
         assert response.status_code == 401, (method, url, response.text)
 
@@ -74,14 +74,14 @@ def test_foreign_workspace_is_not_accessible_from_another_login(
 
     assert (
         client.put(
-            f"/api/sessions/{other_workspace_id}/board", json={"board": None}
+            f"/api/workspaces/{other_workspace_id}/board", json={"board": None}
         ).status_code
         == 200
     )
     client.cookies.set("session_token", owner_token)
     assert (
         client.put(
-            f"/api/sessions/{workspace_id}/board", json={"board": None}
+            f"/api/workspaces/{workspace_id}/board", json={"board": None}
         ).status_code
         == 200
     )
@@ -111,11 +111,13 @@ def test_logout_closes_all_owned_workspaces_and_preserves_other_login(
     assert all(job.cancel_event.is_set() for job in jobs)
 
     client.cookies.set("session_token", first_token)
-    assert client.post("/api/sessions").status_code == 401
+    assert client.post("/api/workspaces").status_code == 401
     client.cookies.set("session_token", other_token)
     assert not other.revoked.is_set()
     assert (
-        client.put(f"/api/sessions/{other_id}/board", json={"board": None}).status_code
+        client.put(
+            f"/api/workspaces/{other_id}/board", json={"board": None}
+        ).status_code
         == 200
     )
 
@@ -151,7 +153,7 @@ def test_workspace_mutations_rejected_during_unfinished_job(
         if suffix.startswith("/equity"):
             continue
         response = client.request(
-            method, f"/api/sessions/{workspace_id}{suffix}", json=payload
+            method, f"/api/workspaces/{workspace_id}{suffix}", json=payload
         )
         assert response.status_code == 409, (method, suffix, response.text)
         assert workspace.equity_job is job

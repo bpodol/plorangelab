@@ -9,7 +9,7 @@ type PanelProps = ComponentProps<typeof EquityPanel>;
 
 function renderPanel(overrides: Partial<PanelProps> = {}) {
   const props: PanelProps = {
-    hasSession: false,
+    hasWorkspace: false,
     status: 'idle',
     message: null,
     error: null,
@@ -56,7 +56,7 @@ const resultMessage = {
   },
 } satisfies EquityStreamEvent;
 
-test('shows the default input and disables actions without a session', () => {
+test('shows the default input and disables actions without a workspace', () => {
   renderPanel();
 
   expect(screen.getByText('Status: idle')).toBeInTheDocument();
@@ -71,7 +71,7 @@ test.each([
   { label: 'custom', input: '0.003', expected: 0.003 },
   { label: 'maximum allowed', input: '0.005', expected: 0.005 },
 ])('sends the $label target MOE when calculating', async ({ input, expected }) => {
-  const { user, props } = renderPanel({ hasSession: true });
+  const { user, props } = renderPanel({ hasWorkspace: true });
   const moeInput = screen.getByRole('spinbutton', { name: /target moe/i });
 
   if (input !== null) {
@@ -85,7 +85,7 @@ test.each([
 });
 
 test.each(['', '0', '0.006'])('disables calculation for invalid MOE %j', async (input) => {
-  const { user, props } = renderPanel({ hasSession: true });
+  const { user, props } = renderPanel({ hasWorkspace: true });
   const moeInput = screen.getByRole('spinbutton', { name: /target moe/i });
 
   await user.clear(moeInput);
@@ -98,13 +98,13 @@ test.each(['', '0', '0.006'])('disables calculation for invalid MOE %j', async (
 test.each(['starting', 'running', 'cancelling'] as const)(
   'disables calculation while status is %s',
   (status) => {
-    renderPanel({ hasSession: true, status });
+    renderPanel({ hasWorkspace: true, status });
     expect(screen.getByRole('button', { name: /calculate equity/i })).toBeDisabled();
   },
 );
 
 test('allows cancellation for a running calculation', async () => {
-  const { user, props } = renderPanel({ hasSession: true, status: 'running' });
+  const { user, props } = renderPanel({ hasWorkspace: true, status: 'running' });
 
   expect(screen.getByRole('button', { name: /calculate equity/i })).toBeDisabled();
 
@@ -119,7 +119,7 @@ test('allows cancellation for a running calculation', async () => {
 test.each(['idle', 'starting', 'cancelling', 'completed', 'cancelled', 'failed'] as const)(
   'disables cancellation while status is %s',
   (status) => {
-    renderPanel({ hasSession: true, status });
+    renderPanel({ hasWorkspace: true, status });
     expect(screen.getByRole('button', { name: /cancel equity/i })).toBeDisabled();
   },
 );

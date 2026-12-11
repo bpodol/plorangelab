@@ -153,7 +153,9 @@ def get_workspace_manager(session: AuthSessionDep) -> WorkspaceManager:
 WorkspaceManagerDep = Annotated[WorkspaceManager, Depends(get_workspace_manager)]
 
 
-def get_workspace(session_id: str, workspace_manager: WorkspaceManagerDep) -> Workspace:
+def get_workspace(
+    workspace_id: str, workspace_manager: WorkspaceManagerDep
+) -> Workspace:
     """Resolve a workspace only within the authenticated login's registry.
 
     The session_id argument retains the existing HTTP path parameter name.
@@ -163,7 +165,7 @@ def get_workspace(session_id: str, workspace_manager: WorkspaceManagerDep) -> Wo
         HTTPException: 404 if the workspace is unknown, closed or expired.
     """
 
-    workspace = workspace_manager.get_workspace(session_id)
+    workspace = workspace_manager.get_workspace(workspace_id)
 
     if workspace is None:
         raise HTTPException(

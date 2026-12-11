@@ -33,7 +33,7 @@ It connects the state-management hooks to the UI components and handles operatio
 The `api/` directory contains typed clients for backend communication.
 
 - `client.ts` — Shared HTTP request handling, credential inclusion, response parsing, and error processing.
-- `sessions.ts` — Workspace creation, workspace-wide mode changes, and board updates.
+- `workspaces.ts` — Workspace creation, workspace-wide mode changes, and board updates.
 - `players.ts` — Player range requests; PUT returns a complete `PlayerFilterSnapshot`.
 - `filters.ts` — Filter management requests.
 - `equity.ts` — HTTP equity submission/cancellation, SSE subscription, and event types.
@@ -72,19 +72,19 @@ These components receive application state and callbacks through props. They do 
 ### Workspace creation
 
 1. `App.tsx` automatically attempts to create a backend workspace when the application mounts.
-2. The request is sent through the existing `api/sessions.ts` client.
+2. The request is sent through the `api/workspaces.ts` client.
 3. On success, the returned workspace ID is stored in application state.
 4. Workspace-dependent hooks use that ID to communicate with the backend.
 5. On failure, the application displays an error message and a Retry button.
 
 Workspace creation, board application, and mode changes maintain separate loading states.
-The workspace ID is not displayed in the UI. Existing frontend identifiers such as `sessionId`, `createSession()` and `api/sessions.ts`, along with `/api/sessions` and `session_id`, retain their legacy names.
+The workspace ID is not displayed in the UI.
 
 ### Game mode selection
 
 New workspaces default to PLO4. The game mode selector in `App.tsx` allows switching between PLO4 and PLO5 before player ranges are applied.
 
-Changing the selection sends `PUT /api/sessions/{session_id}/mode` through `api/sessions.ts`.
+Changing the selection sends `PUT /api/workspaces/{workspace_id}/mode` through `api/workspaces.ts`.
 
 The frontend updates its local mode only after the backend confirms the change. If the request fails, the previous mode remains selected and the error is displayed.
 
@@ -136,8 +136,8 @@ Editing the board input alone does not modify the backend workspace. The fronten
 
 1. The user configures the target margin of error in `EquityPanel`.
 2. The component validates the input before enabling calculation.
-3. The request is delegated to `useEquitySSE()`, which submits `POST /api/sessions/{session_id}/equity` with the target MOE.
-4. After receiving a `job_id`, the hook opens `EventSource` on `GET /api/sessions/{session_id}/equity/{job_id}/events` and processes status/progress/result snapshots.
+3. The request is delegated to `useEquitySSE()`, which submits `POST /api/workspaces/{workspace_id}/equity` with the target MOE.
+4. After receiving a `job_id`, the hook opens `EventSource` on `GET /api/workspaces/{workspace_id}/equity/{job_id}/events` and processes status/progress/result snapshots.
 5. Cancellation, when requested, uses a separate HTTP POST. `EquityPanel` displays current equity, results, or errors from the hook; it does not need an SSE connection before enabling Calculate.
 
 The equity computation itself runs in the backend.

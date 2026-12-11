@@ -133,8 +133,8 @@ Client
     ├── FastAPI parses path, query, and JSON body
     ├── AuthSessionDep → await get_auth_session() → HTTP 401 if invalid
     ├── WorkspaceManagerDep → auth_session.workspace_manager
-    ├── WorkspaceDep → get_workspace(session_id)
-    │   └── WorkspaceManager.get_workspace(session_id) → HTTP 404 if unavailable
+    ├── WorkspaceDep → get_workspace(workspace_id)
+    │   └── WorkspaceManager.get_workspace(workspace_id) → HTTP 404 if unavailable
     ├── editable_workspace(workspace)
     │   ├── acquire Workspace.lock
     │   └── verify workspace/owner are open and no unfinished equity job
@@ -145,7 +145,7 @@ Client
     └── HTTP JSON response
 ```
 
-`AuthSessionDep` validates the cookie and resolves the owning authentication session on the asyncio event loop. `WorkspaceManagerDep` returns that session's manager. `WorkspaceDep` resolves the existing workspace within it; there is no global workspace lookup. A foreign ID produces the same HTTP 404 as an unknown ID. The path parameter is still named `session_id` for compatibility.
+`AuthSessionDep` validates the cookie and resolves the owning authentication session on the asyncio event loop. `WorkspaceManagerDep` returns that session's manager. `WorkspaceDep` resolves the existing workspace within it; there is no global workspace lookup. A foreign ID produces the same HTTP 404 as an unknown ID. The path parameter is named `workspace_id`.
 
 Workspace lookup and synchronous analysis handlers run in worker threads. A successful lookup refreshes activity but does not hold the workspace lock through endpoint execution. Creation uses `WorkspaceManagerDep` directly; manager closure during creation is mapped to HTTP 401.
 
@@ -162,7 +162,7 @@ Workspace lookup and synchronous analysis handlers run in worker threads. A succ
 
 ### Snapshot responses
 
-Adding or replacing a player range (`PUT /api/sessions/{session_id}/players/{player_id}`) returns `PlayerFilterSnapshotResponse` for the affected player, including any automatically generated filters for the active postflop street.
+Adding or replacing a player range (`PUT /api/workspaces/{workspace_id}/players/{player_id}`) returns `PlayerFilterSnapshotResponse` for the affected player, including any automatically generated filters for the active postflop street.
 
 Filter and group mutations also return `PlayerFilterSnapshotResponse` for the affected player.
 
@@ -266,7 +266,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | Resource initialization or shutdown | `main.py` | [Services overview](../services/README.md) |
 | Origin rejection / 403 | `middleware.py`, `config.py` | [CSRF protection](#csrf-protection) |
 | Authentication rate-limit rejection / 429 | `dependencies.py`, `services/rate_limiter.py` | [Authentication rate limiting](#authentication-rate-limiting) |
-| Workspace lookup / 404 / locking / 409 | `dependencies.py` | [Workspaces and equity jobs](../services/session-and-jobs.md) |
+| Workspace lookup / 404 / locking / 409 | `dependencies.py` | [Workspaces and equity jobs](../services/workspace-and-jobs.md) |
 | Invalid request body or response shape | `schemas.py`, `exception_handlers.py` | [REST contract](../../api/rest.md) |
 | Registration or duplicate username | `routers/users.py`, `services/users.py` | [User registration](../services/README.md#user-registration) |
 | Login, cookie, current user, logout, token expiry | `routers/users.py`, `dependencies.py`, `services/auth_session_manager.py` | [Authentication sessions](../services/README.md#authentication-sessions) |
@@ -274,7 +274,7 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 | Board and player mutations | `routers/workspaces.py`, `routers/players.py` | [Range management](../services/range-management.md) |
 | Nested filter path or coverage | `routers/filters.py` | [Range management](../services/range-management.md) and [filter-expression engine](../filter-engine.md) |
 | Job submission, SSE stream, or reconnection | `routers/equity_sse.py` | [Equity SSE protocol](../../api/sse.md) |
-| Progress notifications, cancellation, final result | `routers/equity_sse.py`, `services/equity_job.py` | [Workspaces and equity jobs](../services/session-and-jobs.md) |
+| Progress notifications, cancellation, final result | `routers/equity_sse.py`, `services/equity_job.py` | [Workspaces and equity jobs](../services/workspace-and-jobs.md) |
 | Equity algorithm accuracy/performance | `RangeManager.calculate_equity()` and engine | [Equity engine](../equity.md) |
 
 ## Current scope and limitations
@@ -291,5 +291,5 @@ The job's `Future` can finish shortly after submission. HTTP 202 and `"status": 
 - [Equity SSE protocol](../../api/sse.md)
 - [Services overview](../services/README.md)
 - [Range management](../services/range-management.md)
-- [Workspaces and equity jobs](../services/session-and-jobs.md)
+- [Workspaces and equity jobs](../services/workspace-and-jobs.md)
 - [Equity engine](../equity.md)

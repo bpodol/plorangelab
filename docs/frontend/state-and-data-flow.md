@@ -17,7 +17,7 @@ and application workflows, see [Frontend Architecture](README.md).
 | `src/hooks/usePlayerRanges.ts` | Owns six player states, handles range and filter mutations, and applies backend-returned filter snapshots. |
 | `src/hooks/useEquitySSE.ts` | Owns equity job submission/cancellation, the SSE connection lifecycle, latest server message, UI status, and tracked job ID. |
 | `src/api/client.ts` | Shared `fetch` helper for REST responses and FastAPI error messages. |
-| `src/api/sessions.ts` | Workspace creation, PLO mode changes, and board-update REST calls. |
+| `src/api/workspaces.ts` | Workspace creation, PLO mode changes, and board-update REST calls. |
 | `src/api/players.ts` | Player-range PUT (returns `PlayerFilterSnapshot`) and DELETE calls. |
 | `src/api/filters.ts` | Typed filter and group REST operations that return updated player snapshots after mutations. |
 | `src/api/equity.ts` | HTTP equity submission/cancellation, `EventSource` creation and parsing, SSE event types and failure callbacks. |
@@ -32,11 +32,11 @@ See [Frontend Architecture](README.md#ui-components) for component responsibilit
 ```text
 App.tsx
 ├── local state:
-│   ├── sessionId, board input, mode
-│   ├── isCreatingSession, isApplyingBoard, isChangingMode
+│   ├── workspaceId, board input, mode
+│   ├── isCreatingWorkspace, isApplyingBoard, isChangingMode
 │   └── error, boardMessage
-├── sessions API (workspace operations): createSession(), changeMode(), changeBoard()
-├── usePlayerRanges(sessionId)
+├── workspaces API: createWorkspace(), changeMode(), changeBoard()
+├── usePlayerRanges(workspaceId)
 │   ├── six PlayerState entries (including filterSnapshot)
 │   ├── range operations: add / delete
 │   ├── filter operations:
@@ -49,7 +49,7 @@ App.tsx
 │   ├── applyBoardSnapshots()
 │   ├── players API
 │   └── filters API
-├── useEquitySSE(sessionId)
+├── useEquitySSE(workspaceId)
 │   ├── EventSource, job ID ref, latest message, status/error
 │   └── equity API: submitEquityCalculation(), startEquityStream(),
 │                   cancelEquityCalculation()
@@ -71,11 +71,11 @@ The **backend owns the authoritative workspace, applied ranges, board, and equit
 
 | Owner | State | How it changes |
 | --- | --- | --- |
-| `App` | `sessionId` | Set after `createSession()` succeeds; initially `null`. |
+| `App` | `workspaceId` | Set after `createWorkspace()` succeeds; initially `null`. |
 | `App` | `board` | Updated as the user types; sent to the backend only when applied. |
 | `App` | `mode` | Initialized to PLO4; updated only after `changeMode()` succeeds. The backend owns the authoritative workspace mode. |
 | `App` | `isChangingMode` | Tracks an in-flight mode request. Disables the selector and player range inputs until the request finishes. |
-| `App` | `isCreatingSession` | Tracks automatic workspace initialization and manual retries. Initially `true`. |
+| `App` | `isCreatingWorkspace` | Tracks automatic workspace initialization and manual retries. Initially `true`. |
 | `App` | `isApplyingBoard`, `error`, `boardMessage` | Tracks board application loading and feedback. `error` is also used for workspace creation failures. |
 | `usePlayerRanges` | `players: PlayerState[6]` | Local edits, range-request results, and board-returned snapshots (effective hand counts and current-street filter state). |
 | `AddNodeControl` | `type`, `name`, `expression`, `submitting` | Manages the creation form. `type` is `null` when closed, or `'filter'` / `'group'` when open. |
@@ -93,25 +93,25 @@ The **editable `range` string is not necessarily the range applied on the backen
 
 Filter mutations share `runFilterMutation()`, which synchronizes the effective hand count and filter snapshot using the backend response.
 
-`App` maintains separate loading states for workspace creation (`isCreatingSession`), board application (`isApplyingBoard`), and mode changes (`isChangingMode`). These allow each workflow to display its own pending state and apply appropriate UI restrictions.
+`App` maintains separate loading states for workspace creation (`isCreatingWorkspace`), board application (`isApplyingBoard`), and mode changes (`isChangingMode`). These allow each workflow to display its own pending state and apply appropriate UI restrictions.
 
 ## REST request flows
 
-The backend now requires authentication for all workspace calls. Existing frontend names (`sessionId`, `createSession()`, `isCreatingSession`, `api/sessions.ts`) and the wire names `/api/sessions` and `session_id` still refer to workspaces, not authentication sessions.
+The backend requires authentication for all workspace calls. The `workspace_id` returned by the backend identifies an analysis workspace, not an authentication session.
 
 ### 1. Create a workspace
 
-1. When `App` mounts, a `useEffect` automatically calls `handleCreateSession()`.
+1. When `App` mounts, a `useEffect` automatically calls `handleCreateWorkspace()`.
 2. A `useRef` guard prevents duplicate initialization requests when React Strict Mode re-runs the effect.
-3. `App` sets `isCreatingSession` to `true` and clears the previous error.
-4. `createSession()` sends `POST /api/sessions` through `apiRequest()`.
-5. On success, `App` stores the returned `session_id`.
-6. `useEquitySSE(sessionId)` resets equity state for the new workspace ID; it opens a stream **only when a calculation is submitted**.
-7. `App` resets `isCreatingSession` in `finally`.
+3. `App` sets `isCreatingWorkspace` to `true` and clears the previous error.
+4. `createWorkspace()` sends `POST /api/workspaces` through `apiRequest()`.
+5. On success, `App` stores the returned `workspace_id`.
+6. `useEquitySSE(workspaceId)` resets equity state for the new workspace ID; it opens a stream **only when a calculation is submitted**.
+7. `App` resets `isCreatingWorkspace` in `finally`.
 
 Without a valid authentication cookie, the backend rejects creation with HTTP 401 after the origin check. The current frontend does not yet implement login or authentication recovery.
 
-On failure, the application displays an error message and a **Retry** button. Clicking Retry calls `handleCreateSession()` again without remounting the application.
+On failure, the application displays an error message and a **Retry** button. Clicking Retry calls `handleCreateWorkspace()` again without remounting the application.
 
 Workspace creation does not block the UI with a loading indicator, but workspace-dependent actions remain disabled until a workspace exists.
 
@@ -120,8 +120,8 @@ Creating a workspace does not fetch saved player state: `usePlayerRanges()` star
 ### 2. Change workspace mode
 
 1. A new workspace starts with PLO4 as its default mode.
-2. When the user selects a different mode, `App` calls `changeMode(sessionId, nextMode)`.
-3. The API client sends `PUT /api/sessions/{session_id}/mode` with `{ "mode": nextMode }`.
+2. When the user selects a different mode, `App` calls `changeMode(workspaceId, nextMode)`.
+3. The API client sends `PUT /api/workspaces/{workspace_id}/mode` with `{ "mode": nextMode }`.
 4. While the request is pending, `isChangingMode` disables the selector and player range inputs.
 5. On HTTP 204 success, `App` updates its local `mode`.
 6. If the request fails, the previous mode is preserved and an error is displayed.
@@ -136,7 +136,7 @@ Mode selection belongs to the workspace; subsequent player-range and equity requ
 PlayerRangeInput event
     -> App callback
     -> usePlayerRanges.handleAddRange(playerId)
-    -> api/players.addRange(sessionId, playerId, range)
+    -> api/players.addRange(workspaceId, playerId, range)
     -> backend replaces that player's range
     -> PlayerFilterSnapshot (base_hands, filtered_hands,
                              filtered_coverage, filters)
@@ -164,7 +164,7 @@ Updating the local input string without applying it leaves the backend range unc
 
 1. `App` sets `isApplyingBoard` to `true` and clears previous feedback.
 2. The board input is trimmed; an empty string becomes `null` (clear board).
-3. `changeBoard(sessionId, boardValue)` sends the request to the backend.
+3. `changeBoard(workspaceId, boardValue)` sends the request to the backend.
 4. On success, the backend returns `players`, an array of six current-street player snapshots or `null` values in player-slot order.
 5. `App` calls `usePlayerRanges.applyBoardSnapshots(result.players)` and displays a success message.
 6. The hook updates each player's `numberOfHands` from `snapshot.filtered_hands` and stores the complete `filterSnapshot` in the same React state update. Empty slots receive a count of `0` and a `null` snapshot. Range input text and applied flags are preserved.
@@ -235,9 +235,9 @@ The generic `T` is a **compile-time TypeScript expectation**, not runtime JSON v
 
 ### Connection ownership
 
-`api/equity.ts` submits jobs and requests cancellation using `apiRequest()`, and opens a native `EventSource` using a same-origin `/api/sessions/{session_id}/equity/{job_id}/events` URL. Development and deployment must route `/api` to FastAPI. The backend uses the workspace's configured PLO mode; neither the hook nor the HTTP submission needs a separate mode argument.
+`api/equity.ts` submits jobs and requests cancellation using `apiRequest()`, and opens a native `EventSource` using a same-origin `/api/workspaces/{workspace_id}/equity/{job_id}/events` URL. Development and deployment must route `/api` to FastAPI. The backend uses the workspace's configured PLO mode; neither the hook nor the HTTP submission needs a separate mode argument.
 
-`useEquitySSE(sessionId)` owns job and stream lifecycle. It tracks `sourceRef`, `jobIdRef`, `submittingRef`, `cancellingRef`, `cancellationRequestedRef`, and `generationRef` for request coordination. React state includes `equityStatus`, `equityMessage`, and `equityError`. `App` passes these to `EquityPanel`, which receives `hasSession`, not an `isConnected` requirement.
+`useEquitySSE(workspaceId)` owns job and stream lifecycle. It tracks `sourceRef`, `jobIdRef`, `submittingRef`, `cancellingRef`, `cancellationRequestedRef`, and `generationRef` for request coordination. React state includes `equityStatus`, `equityMessage`, and `equityError`. `App` passes these to `EquityPanel`, which receives `hasWorkspace`, not an `isConnected` requirement.
 
 A browser SSE connection is created **after** the job is accepted, not on workspace creation. The Calculate action is enabled when a workspace exists, the target MOE is valid, and the UI is not in `starting`, `running`, or `cancelling` state.
 
@@ -245,7 +245,7 @@ A browser SSE connection is created **after** the job is accepted, not on worksp
 
 1. `EquityPanel` calls `startEquity(targetMoe)`.
 2. The hook rejects duplicate local submissions and marks state `starting`.
-3. `startEquityStream()` POSTs `{"target_moe": targetMoe}` to `/api/sessions/{session_id}/equity` and receives HTTP 202 plus `job_id`.
+3. `startEquityStream()` POSTs `{"target_moe": targetMoe}` to `/api/workspaces/{workspace_id}/equity` and receives HTTP 202 plus `job_id`.
 4. It opens an `EventSource` for that job; the backend emits default SSE events with JSON in `event.data`.
 5. The API layer parses each event into an `EquityStreamEvent`; the hook stores the latest snapshot and maps `pending` / `running` to the frontend `running` state.
 6. On `completed`, `cancelled`, or `failed`, the hook records the terminal message, clears the tracked job and stream refs, and reports errors when appropriate. The API adapter closes `EventSource` on terminal status.
@@ -280,15 +280,15 @@ The backend retains only the latest progress snapshot and a single subscriber ca
 
 ### Cancellation
 
-`cancelEquity()` sends `POST /api/sessions/{session_id}/equity/{job_id}/cancel`. It can be requested while a calculation is `running` without requiring the SSE stream to be connected; the stream stays open until a terminal status. Duplicate cancellation requests are guarded locally. On a failed cancellation HTTP request, the hook retains the running job and displays an error.
+`cancelEquity()` sends `POST /api/workspaces/{workspace_id}/equity/{job_id}/cancel`. It can be requested while a calculation is `running` without requiring the SSE stream to be connected; the stream stays open until a terminal status. Duplicate cancellation requests are guarded locally. On a failed cancellation HTTP request, the hook retains the running job and displays an error.
 
-For the wire-level schema, see [Equity SSE protocol](../api/sse.md). For job state, subscriptions, and cancellation semantics, see [Workspaces and equity jobs](../backend/services/session-and-jobs.md).
+For the wire-level schema, see [Equity SSE protocol](../api/sse.md). For job state, subscriptions, and cancellation semantics, see [Workspaces and equity jobs](../backend/services/workspace-and-jobs.md).
 
 ## Current boundaries and limitations
 
 These are **current behavior**, not promises about planned features:
 
-- **No automatic range-state rehydration.** `usePlayerRanges` initializes six empty slots locally and does not load the existing workspace's player state or reset automatically when `sessionId` changes.
+- **No automatic range-state rehydration.** `usePlayerRanges` initializes six empty slots locally and does not load the existing workspace's player state or reset automatically when `workspaceId` changes.
 - **No stale-response protection in the range hook.** Overlapping operations for one player can complete out of order; no request versioning or abort mechanism is implemented there.
 - **No automatic filter-state recovery.** The hook does not refetch filter snapshots after failed or interrupted mutation responses. The backend may have completed an operation even if its response was not received.
 - **No workspace persistence or restoration.** `App` automatically attempts to create a new backend workspace on mount, but does not persist the workspace ID or reconnect to an existing workspace after a page reload. Previous workspace state is not automatically restored.
@@ -302,7 +302,7 @@ These are **current behavior**, not promises about planned features:
 | Problem or question | Start with |
 | --- | --- |
 | A REST request returns an unexpected error | `src/api/client.ts`, then the relevant `src/api/*.ts` file and [REST contract](../api/rest.md) |
-| A player hand count or filter tree is stale after adding a range or changing the board | `usePlayerRanges.handleAddRange()` / `applyBoardSnapshots()`, then `src/api/players.ts` / `sessions.ts` |
+| A player hand count or filter tree is stale after adding a range or changing the board | `usePlayerRanges.handleAddRange()` / `applyBoardSnapshots()`, then `src/api/players.ts` / `workspaces.ts` |
 | An applied range differs from the input field | `usePlayerRanges.ts` (`range` versus `hasAppliedRange`) |
 | Equity does not start or its status is wrong | `useEquitySSE.ts`, then `src/api/equity.ts` and [SSE contract](../api/sse.md) |
 | SSE disconnects or a malformed event is received | `src/api/equity.ts` (`onStreamError`), then `useEquitySSE.ts` (`handleStreamFailure`) |

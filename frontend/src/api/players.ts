@@ -12,18 +12,18 @@ export interface RangeResponse {
  * state, and removes hands conflicting with the current board.
  * Replacing a range also discards its previous filter states.
  *
- * @param sessionId - Identifier of the target session.
+ * @param workspaceId - Identifier of the target workspace.
  * @param playerId - Zero-based player slot index (0-5).
  * @param hands - Range expression accepted by the backend encoder.
  * @param mode - PLO variant (4 or 5).
  * @returns Number of hands in the resulting range.
  */
 export function addRange(
-  sessionId: string,
+  workspaceId: string,
   playerId: number,
   hands: string,
 ): Promise<PlayerFilterSnapshot> {
-  return apiRequest<PlayerFilterSnapshot>(`/api/sessions/${sessionId}/players/${playerId}`, {
+  return apiRequest<PlayerFilterSnapshot>(`/api/workspaces/${workspaceId}/players/${playerId}`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -41,12 +41,12 @@ export function addRange(
  * states without affecting other players or the shared board.
  * Removing an already empty slot is allowed.
  *
- * @param sessionId - Identifier of the target session.
+ * @param workspaceId - Identifier of the target workspace.
  * @param playerId - Zero-based player slot index (0-5).
  * @returns A promise that resolves without a value on success.
  */
-export function deleteRange(sessionId: string, playerId: number): Promise<void> {
-  return apiRequest<void>(`/api/sessions/${sessionId}/players/${playerId}`, {
+export function deleteRange(workspaceId: string, playerId: number): Promise<void> {
+  return apiRequest<void>(`/api/workspaces/${workspaceId}/players/${playerId}`, {
     method: 'DELETE',
   });
 }

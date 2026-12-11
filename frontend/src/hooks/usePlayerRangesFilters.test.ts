@@ -23,7 +23,7 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
-const SESSION_ID = 'session-123';
+const WORKSPACE_ID = 'workspace-123';
 
 function makeSnapshot(filteredHands: number, filters: FilterTree = {}): PlayerFilterSnapshot {
   return {
@@ -74,7 +74,7 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(35, makeNestedTree());
     vi.mocked(createFilter).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
 
     act(() => {
       result.current.updatePlayer(2, {
@@ -88,7 +88,7 @@ describe('usePlayerRanges filter operations', () => {
       await result.current.addFilter(2, 'Ass', 'nut_fd', ['draws', 'nut_draws']);
     });
 
-    expect(createFilter).toHaveBeenCalledWith(SESSION_ID, 2, {
+    expect(createFilter).toHaveBeenCalledWith(WORKSPACE_ID, 2, {
       expression: 'Ass',
       name: 'nut_fd',
       path: ['draws', 'nut_draws'],
@@ -109,13 +109,13 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(60, makeNestedTree());
     vi.mocked(createGroup).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
 
     await act(async () => {
       await result.current.addGroup(0, 'nut_draws', ['draws']);
     });
 
-    expect(createGroup).toHaveBeenCalledWith(SESSION_ID, 0, {
+    expect(createGroup).toHaveBeenCalledWith(WORKSPACE_ID, 0, {
       name: 'nut_draws',
       path: ['draws'],
     });
@@ -132,7 +132,7 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(55, makeNestedTree());
     vi.mocked(setFilterActive).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     act(() => {
       result.current.updatePlayer(1, { filterSnapshot: previous, numberOfHands: 40 });
     });
@@ -141,7 +141,7 @@ describe('usePlayerRanges filter operations', () => {
       await result.current.toggleFilterActive(1, 'filters', 'nut_fd', ['draws', 'nut_draws']);
     });
 
-    expect(setFilterActive).toHaveBeenCalledWith(SESSION_ID, 1, 'filters', 'nut_fd', true, [
+    expect(setFilterActive).toHaveBeenCalledWith(WORKSPACE_ID, 1, 'filters', 'nut_fd', true, [
       'draws',
       'nut_draws',
     ]);
@@ -154,7 +154,7 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(80, makeNestedTree());
     vi.mocked(setFilterActive).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     act(() => {
       result.current.updatePlayer(1, { filterSnapshot: previous });
     });
@@ -163,7 +163,7 @@ describe('usePlayerRanges filter operations', () => {
       await result.current.toggleFilterActive(1, 'groups', 'nut_draws', ['draws']);
     });
 
-    expect(setFilterActive).toHaveBeenCalledWith(SESSION_ID, 1, 'groups', 'nut_draws', false, [
+    expect(setFilterActive).toHaveBeenCalledWith(WORKSPACE_ID, 1, 'groups', 'nut_draws', false, [
       'draws',
     ]);
     expect(result.current.players[1].filterSnapshot).toBe(updated);
@@ -173,7 +173,7 @@ describe('usePlayerRanges filter operations', () => {
     const previous = makeSnapshot(40, makeNestedTree());
     vi.mocked(setFilterActive).mockResolvedValue(makeSnapshot(100));
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     act(() => {
       result.current.updatePlayer(0, { filterSnapshot: previous });
     });
@@ -183,7 +183,7 @@ describe('usePlayerRanges filter operations', () => {
     });
 
     expect(setFilterActive).toHaveBeenCalledWith(
-      SESSION_ID,
+      WORKSPACE_ID,
       0,
       'filters',
       'top_pair',
@@ -193,7 +193,7 @@ describe('usePlayerRanges filter operations', () => {
   });
 
   test('toggleFilterActive does not request nonexistent nodes or invalid paths', async () => {
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
 
     // No snapshot exists yet.
     await act(async () => {
@@ -223,13 +223,13 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(75, makeNestedTree());
     vi.mocked(deleteFilter).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
 
     await act(async () => {
       await result.current.removeFilter(3, resource, name, path);
     });
 
-    expect(deleteFilter).toHaveBeenCalledWith(SESSION_ID, 3, resource, name, path);
+    expect(deleteFilter).toHaveBeenCalledWith(WORKSPACE_ID, 3, resource, name, path);
     expect(result.current.players[3]).toMatchObject({
       filterSnapshot: updated,
       numberOfHands: 75,
@@ -250,7 +250,7 @@ describe('usePlayerRanges filter operations', () => {
     const updated = makeSnapshot(100, tree);
     vi.mocked(clearFilters).mockResolvedValue(updated);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     act(() => {
       result.current.updatePlayer(0, {
         numberOfHands: 40,
@@ -262,7 +262,7 @@ describe('usePlayerRanges filter operations', () => {
       await result.current.clearAllFilters(0);
     });
 
-    expect(clearFilters).toHaveBeenCalledWith(SESSION_ID, 0);
+    expect(clearFilters).toHaveBeenCalledWith(WORKSPACE_ID, 0);
     expect(result.current.players[0]).toMatchObject({
       filterSnapshot: updated,
       numberOfHands: 100,
@@ -278,7 +278,7 @@ describe('usePlayerRanges filter operations', () => {
     const previous = makeSnapshot(30, makeNestedTree());
     vi.mocked(createFilter).mockRejectedValue(new Error('Invalid filter expression'));
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     act(() => {
       result.current.updatePlayer(4, {
         filterSnapshot: previous,
@@ -310,7 +310,7 @@ describe('usePlayerRanges filter operations', () => {
     });
   });
 
-  test('filter mutations are not sent when there is no session', async () => {
+  test('filter mutations are not sent when there is no workspace', async () => {
     const { result } = renderHook(() => usePlayerRanges(null));
     act(() => {
       result.current.updatePlayer(0, {
@@ -340,7 +340,7 @@ describe('usePlayerRanges filter operations', () => {
     });
     vi.mocked(createFilter).mockReturnValue(pendingRequest);
 
-    const { result } = renderHook(() => usePlayerRanges(SESSION_ID));
+    const { result } = renderHook(() => usePlayerRanges(WORKSPACE_ID));
     let operation!: Promise<boolean>;
 
     act(() => {

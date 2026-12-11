@@ -60,8 +60,8 @@ The `ThreadPoolExecutor` used for equity jobs is supplied by the caller and is n
 | Authentication token issuance, expiry, revocation | [Authentication sessions](#authentication-sessions) | [`auth_session_manager.py`](../../../src/plorangelab/services/auth_session_manager.py) |
 | Password job admission, cancellation and shutdown | [Bounded password processing](#bounded-password-processing) | [`password_executor.py`](../../../src/plorangelab/services/password_executor.py) |
 | Token bucket admission and cleanup | [Rate limiting](#rate-limiting) | [`rate_limiter.py`](../../../src/plorangelab/services/rate_limiter.py) |
-| Workspace creation, inactivity, deletion, cleanup | [Workspaces and equity jobs](session-and-jobs.md) | [`workspace_manager.py`](../../../src/plorangelab/services/workspace_manager.py) |
-| Job submission, status, cancellation, progress notifications | [Workspaces and equity jobs](session-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
+| Workspace creation, inactivity, deletion, cleanup | [Workspaces and equity jobs](workspace-and-jobs.md) | [`workspace_manager.py`](../../../src/plorangelab/services/workspace_manager.py) |
+| Job submission, status, cancellation, progress notifications | [Workspaces and equity jobs](workspace-and-jobs.md) | [`equity_job.py`](../../../src/plorangelab/services/equity_job.py) |
 | Adding/removing players, changing the shared board, invoking equity | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
 | Flop/turn/river state reuse, range carryover, board blockers | [Range management](range-management.md) | [`range_manager.py`](../../../src/plorangelab/services/range_manager.py) |
 | Generated filter installation, filter groups, activation, weighted coverage, selected ranges | [Range management](range-management.md) | [`player_range.py`](../../../src/plorangelab/services/player_range.py) |
@@ -146,7 +146,7 @@ SSE streams observe the revocation event and the fixed expiry deadline directly.
 
 Only token digests are retained as registry keys. The raw token is returned for delivery in the authentication cookie and must be treated as a secret. The registry has no database persistence or cross-process coordination. Application restart invalidates existing tokens and workspaces. FastAPI owns one authentication manager per lifespan, stops its cleanup loop before closing it, and then shuts down the equity executor.
 
-See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses, and [Workspaces and equity jobs](session-and-jobs.md) for locking and workspace lifecycle rules.
+See the [REST API contract](../../api/rest.md#users) for login, identity and logout responses, and [Workspaces and equity jobs](workspace-and-jobs.md) for locking and workspace lifecycle rules.
 
 ## Rate limiting
 
@@ -187,7 +187,7 @@ These are process-local limits on request-path password jobs, not on database re
 ## Subsystem documents
 
 - **[Range management](range-management.md):** Six player slots, street transitions, filter-tree semantics, weighted coverage, and clone–modify–publish updates.
-- **[Workspaces and equity jobs](session-and-jobs.md):** Workspace expiration and deletion, worker submission, job states, progress/subscribers, cancellation, and synchronization boundaries.
+- **[Workspaces and equity jobs](workspace-and-jobs.md):** Workspace expiration and deletion, worker submission, job states, progress/subscribers, cancellation, and synchronization boundaries.
 
 ## Domain algorithms used by services
 

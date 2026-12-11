@@ -37,9 +37,9 @@ test('adds a player range using PUT and returns the full snapshot', async () => 
   };
   vi.mocked(apiRequest).mockResolvedValue(snapshot);
 
-  const result = await addRange('session-123', 2, 'AsAhQcJd');
+  const result = await addRange('workspace-123', 2, 'AsAhQcJd');
 
-  expect(apiRequest).toHaveBeenCalledWith('/api/sessions/session-123/players/2', {
+  expect(apiRequest).toHaveBeenCalledWith('/api/workspaces/workspace-123/players/2', {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -55,9 +55,9 @@ test('adds a player range using PUT and returns the full snapshot', async () => 
 test('deletes a player range using DELETE', async () => {
   vi.mocked(apiRequest).mockResolvedValue(undefined);
 
-  const result = await deleteRange('session-123', 2);
+  const result = await deleteRange('workspace-123', 2);
 
-  expect(apiRequest).toHaveBeenCalledWith('/api/sessions/session-123/players/2', {
+  expect(apiRequest).toHaveBeenCalledWith('/api/workspaces/workspace-123/players/2', {
     method: 'DELETE',
   });
 
@@ -65,8 +65,8 @@ test('deletes a player range using DELETE', async () => {
 });
 
 test.each([
-  ['addRange', () => addRange('session-123', 0, 'AsAhQcJd')],
-  ['deleteRange', () => deleteRange('session-123', 0)],
+  ['addRange', () => addRange('workspace-123', 0, 'AsAhQcJd')],
+  ['deleteRange', () => deleteRange('workspace-123', 0)],
 ])('%s propagates API errors', async (_name, operation) => {
   const error = new Error('API request failed: 422 Unprocessable Entity');
 

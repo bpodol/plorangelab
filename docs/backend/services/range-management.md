@@ -338,4 +338,4 @@ The calculation mode is owned by `RangeManager`. All player ranges are encoded u
 - [Equity engine](../equity.md)
 - [Five-card hand ranking](../hand-ranking.md)
 
-[← Services overview](README.md) · [Workspaces and equity jobs](session-and-jobs.md)
+[← Services overview](README.md) · [Workspaces and equity jobs](workspace-and-jobs.md)

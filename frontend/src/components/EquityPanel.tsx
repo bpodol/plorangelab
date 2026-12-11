@@ -3,7 +3,7 @@ import type { EquityStreamEvent } from '../api/equity';
 import type { EquityStatus } from '../hooks/useEquitySSE';
 
 interface EquityPanelProps {
-  hasSession: boolean;
+  hasWorkspace: boolean;
   status: EquityStatus;
   message: EquityStreamEvent | null;
   error: string | null;
@@ -20,7 +20,7 @@ interface EquityPanelProps {
  * be required to start a calculation or request cancellation.
  */
 export function EquityPanel({
-  hasSession,
+  hasWorkspace,
   status,
   message,
   error,
@@ -71,12 +71,12 @@ export function EquityPanel({
 
       <button
         onClick={() => onCalculate(targetMoe)}
-        disabled={!hasSession || isBusy || !isValidTargetMoe}
+        disabled={!hasWorkspace || isBusy || !isValidTargetMoe}
       >
         Calculate Equity
       </button>
 
-      <button onClick={onCancel} disabled={!hasSession || status !== 'running'}>
+      <button onClick={onCancel} disabled={!hasWorkspace || status !== 'running'}>
         Cancel Equity
       </button>
 
