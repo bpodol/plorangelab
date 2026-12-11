@@ -17,6 +17,7 @@ and application workflows, see [Frontend Architecture](README.md).
 | `src/hooks/usePlayerRanges.ts` | Owns six player states, handles range and filter mutations, and applies backend-returned filter snapshots. |
 | `src/hooks/useEquitySSE.ts` | Owns equity job submission/cancellation, the SSE connection lifecycle, latest server message, UI status, and tracked job ID. |
 | `src/api/client.ts` | Shared `fetch` helper for REST responses and FastAPI error messages. |
+| `src/api/users.ts` | User registration, login, current-user lookup, and logout REST calls. |
 | `src/api/workspaces.ts` | Workspace creation, PLO mode changes, and board-update REST calls. |
 | `src/api/players.ts` | Player-range PUT (returns `PlayerFilterSnapshot`) and DELETE calls. |
 | `src/api/filters.ts` | Typed filter and group REST operations that return updated player snapshots after mutations. |
@@ -109,7 +110,7 @@ The backend requires authentication for all workspace calls. The `workspace_id` 
 6. `useEquitySSE(workspaceId)` resets equity state for the new workspace ID; it opens a stream **only when a calculation is submitted**.
 7. `App` resets `isCreatingWorkspace` in `finally`.
 
-Without a valid authentication cookie, the backend rejects creation with HTTP 401 after the origin check. The current frontend does not yet implement login or authentication recovery.
+Without a valid authentication cookie, the backend rejects creation with HTTP 401 after the origin check. The application does not yet invoke the user API client to establish or restore authentication before creating a workspace.
 
 On failure, the application displays an error message and a **Retry** button. Clicking Retry calls `handleCreateWorkspace()` again without remounting the application.
 
@@ -221,7 +222,9 @@ All REST clients call `apiRequest<T>()`, which uses `fetch` and:
 - parses JSON for other successful responses by default;
 - propagates JSON parsing errors when a JSON response is expected but the body is empty or invalid.
 
-Backend registration (`POST /api/users`) is not yet integrated into the frontend and returns an empty HTTP 201 response. The registration and login clients should use `responseType: 'void'` to skip JSON parsing for their successful empty responses. The backend validation handler retains `msg` and omits raw `input` and `ctx`, so the documented error-message extraction remains applicable. Backend login (`POST /api/users/login`) returns an empty HTTP 200 with an HttpOnly, Secure session cookie, identity lookup (`GET /api/users/me`) returns the authenticated UUID, and logout (`POST /api/users/logout`) returns an empty HTTP 204 and clears the cookie. These routes are not yet integrated into the frontend. Workspace REST and SSE calls nevertheless require a valid authentication cookie. On login integration, handle HTTP 401, clear stale workspace/job state on logout, and stop reconnecting to streams after revocation or expiry. Different logins of the same user cannot share workspaces. See the [REST API contract](../api/rest.md#users) for authentication response and cookie details.
+The backend validation handler retains `msg` and omits raw `input` and `ctx`, so the documented error-message extraction remains applicable.
+
+The user API client uses the shared helper for all four authentication endpoints (see [User API client](#user-api-client)).
 
 The backend rejects unsafe requests with missing or untrusted origins using HTTP 403 and `{"detail": "Invalid request origin"}`. The existing string-detail error handling applies. Configure the backend allowlist to match the actual frontend origin and ensure the development/deployment proxy preserves the browser-provided `Origin` header. Browser code does not need to set this header manually. The GET SSE stream is exempt from the origin check; submit and cancel requests are not. See [request origin policy](../api/rest.md#request-origin-policy).
 
@@ -230,6 +233,42 @@ Registration and login can also return HTTP 429 with `{"detail": "Too many reque
 Registration and login may also return HTTP 503 with `{"detail": "Authentication service temporarily unavailable"}` when the shared password executor is full. This is server overload, not invalid credentials or an individual rate limit. No `Retry-After` header is provided for this rejection. Future authentication UI should surface a temporary availability error and avoid immediate automatic retries. See [password-processing capacity](../api/rest.md#password-processing-capacity).
 
 The generic `T` is a **compile-time TypeScript expectation**, not runtime JSON validation. Error presentation belongs to the calling hook or `App`, not the API client.
+
+### User API client
+
+The `api/users.ts` module provides typed requests for user registration
+and cookie-based authentication. All four functions use the shared
+`apiRequest()` helper.
+
+| Function | HTTP request | Successful response |
+| --- | --- | --- |
+| `register(username, password)` | `POST /api/users` | HTTP 201, `void` |
+| `login(username, password)` | `POST /api/users/login` | HTTP 200, `void` |
+| `getCurrentUser()` | `GET /api/users/me` | HTTP 200, `CurrentUserResponse` |
+| `logout()` | `POST /api/users/logout` | HTTP 204, `void` |
+
+Registration creates an account without establishing an authentication
+session. Login establishes a session through an HttpOnly, Secure cookie.
+Logout revokes the current authentication session and clears its cookie.
+
+Registration, login, and logout explicitly use `responseType: 'void'`.
+Current-user lookup uses the default JSON response handling and returns
+a `CurrentUserResponse` containing the authenticated user's UUID as
+`user_id: string`.
+
+The user API client does not manage authentication state, store session
+tokens, perform form validation, or control navigation. The browser
+manages the authentication cookie.
+
+Authentication state management and UI workflows are not yet implemented.
+Workspace REST and SSE requests require a valid authentication cookie.
+Future authentication workflows must handle HTTP 401, clear stale
+workspace and job state on logout, and stop reconnecting to streams
+after authentication revocation or expiration. Different logins of
+the same user cannot share workspaces.
+
+See the [REST API contract](../api/rest.md#users) for authentication
+response and cookie details.
 
 ## Equity HTTP and SSE flow
 

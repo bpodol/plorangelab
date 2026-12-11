@@ -6,7 +6,7 @@
 
 PLO RangeLab is a full-stack application built around a custom Python equity engine. It supports weighted hand ranges, multiway equity calculations, and range filtering.
 
-**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented, including origin-based CSRF protection, authentication rate limiting, and bounded password processing. Authentication-owned analysis workspaces and their lifecycle management are implemented. Frontend authentication integration, saved range persistence, and further UI improvements remain pending.
+**Status:** Under active development. The equity engine, backend services, REST API, equity calculation UI, filter-management UI, database infrastructure, and backend user registration and authentication are implemented, including origin-based CSRF protection, authentication rate limiting, and bounded password processing. Authentication-owned analysis workspaces and their lifecycle management are implemented. The frontend user API client is implemented. Authentication state management and UI workflows, saved range persistence, and further UI improvements remain pending.
 
 ## Features
 
@@ -53,7 +53,7 @@ FastAPI initializes the asynchronous database engine and session factory at star
 
 All workspace endpoints require authentication and resolve workspaces only within the current authentication session, including when the same user has multiple logins. Revocation invalidates owned workspaces before asynchronous cleanup requests cooperative cancellation of unfinished equity jobs. SSE streams stop on authentication revocation or expiration; expired authentication sessions are cleaned up on access or during periodic cleanup. Workspace inactivity expiration is checked on lookup and does not expire workspaces with unfinished equity jobs.
 
-Authentication and workspace authorization are implemented in the backend API, but the frontend does not yet provide authentication flows. Existing workspace API paths (`/api/sessions`) and the `session_id` response field are retained for compatibility. Do not expose this intermediate implementation publicly until resource limits and appropriate deployment safeguards are in place.
+Authentication and workspace authorization are implemented in the backend API. The frontend provides typed API clients for registration, login, current-user lookup, and logout, but does not yet integrate these operations into application workflows. Do not expose this intermediate implementation publicly until resource limits and appropriate deployment safeguards are in place.
 
 ## Documentation
 
@@ -131,7 +131,7 @@ npm run dev
 
 Open the local URL printed by Vite.
 
-**Current limitation:** workspace creation and analysis requests now require a valid authentication cookie. The frontend does not yet implement registration or login, so starting both development servers alone does not enable an end-to-end analysis workflow. Use the backend API or automated tests to exercise authenticated workspaces until frontend authentication is integrated.
+**Current limitation:** Workspace creation and analysis requests require a valid authentication cookie. Although the frontend user API client is implemented, authentication state management and UI workflows are not yet available. Starting both development servers alone does not enable an end-to-end analysis workflow. Use the backend API or automated tests to exercise authenticated workspaces until frontend authentication workflows are integrated.
 
 
 ## Tests and Code Quality
